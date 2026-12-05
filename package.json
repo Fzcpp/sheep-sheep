@@ -1,0 +1,18 @@
+{
+  "name": "sheep-sheep-3d",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "羊了个羊 3D：立体叠叠乐三消复刻。",
+  "scripts": {
+    "models": "node tools/build_models.mjs",
+    "build": "esbuild src/main.ts --bundle --format=esm --outfile=dist/game.js",
+    "stage": "node tools/stage-site.mjs",
+    "verify": "npm run build && npm run stage"
+  },
+  "devDependencies": {
+    "@types/three": "^0.160.0",
+    "esbuild": "0.28.2",
+    "three": "0.160.0"
+  }
+}

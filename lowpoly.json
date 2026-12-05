@@ -1,0 +1,16 @@
+{
+  "$schema": "https://fzcpp.github.io/lowpoly-game/lowpoly.schema.json",
+  "id": "sheep-sheep",
+  "title": "羊了个羊 3D",
+  "subtitle": "立体叠叠乐 · 三消闯关",
+  "description": "把层层叠叠的方块搬进立体小岛：点选未被压住的图案送进下方卡槽，凑齐三个就能消除。卡槽只有七格，四个地形关卡越叠越深，善用提示、撤回和洗牌通关。",
+  "tags": ["三消", "休闲", "闯关", "3D"],
+  "status": "playable",
+  "entry": "game.html",
+  "cover": "cover.svg",
+  "accent": "#a6e15c",
+  "order": 30,
+  "players": "1 人",
+  "genre": "立体三消",
+  "repo": "https://github.com/Fzcpp/sheep-sheep"
+}

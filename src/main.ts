@@ -1,0 +1,392 @@
+/** 羊了个羊 3D · 状态机与界面接线。 */
+
+import { AudioKit } from './audio';
+import { Board, Tile, createBoard, hintTile, isBlocked, remainingCount, shuffleBoard } from './board';
+import { LEVELS, TILE_TYPES, TRAY_SIZE, Theme } from './config';
+import { hexColor, iconDataUrl } from './icons';
+import { SceneView } from './scene';
+import { loadSave, SaveData, writeSave } from './storage';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+const screens = {
+  menu: $('menu'), tutorial: $('tutorial'), help: $('help'), pause: $('pause'), result: $('result'),
+};
+
+type Mode = 'menu' | 'playing' | 'paused' | 'result';
+type ToolKind = 'hint' | 'undo' | 'shuffle';
+
+const save: SaveData = loadSave();
+const audio = new AudioKit();
+audio.setEnabled(save.sound);
+
+let mode: Mode = 'menu';
+let selectedLevel = Math.min(save.unlocked, LEVELS.length - 1);
+let board: Board | null = null;
+let tray: Tile[] = [];
+let moves = 0;
+let inputLocked = false;
+let tools: Record<ToolKind, number> = { hint: 0, undo: 0, shuffle: 0 };
+let toastTimer = 0;
+
+const scene = new SceneView($<HTMLCanvasElement>('stage'), LEVELS[selectedLevel].theme, { onPick: handlePick });
+
+// ------------------------------------------------------------------ 通用界面
+
+function currentTheme(): Theme { return LEVELS[selectedLevel].theme; }
+
+function applyTheme(): void {
+  const theme = currentTheme();
+  document.documentElement.style.setProperty('--accent', theme.accent);
+  document.documentElement.style.setProperty('--accent-soft', theme.accentSoft);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', hexColor(theme.sky));
+  scene.applyTheme(theme);
+}
+
+function showScreen(name: keyof typeof screens | null): void {
+  Object.entries(screens).forEach(([key, el]) => { el.hidden = key !== name; });
+}
+
+function toast(text: string): void {
+  const el = $('toast');
+  el.textContent = text;
+  el.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { el.hidden = true; }, 1900);
+}
+
+function exitToHub(): void {
+  audio.click();
+  if (window.parent !== window) {
+    window.parent.postMessage({ type: 'lowpoly:exit', game: 'sheep-sheep' }, '*');
+  } else {
+    backToMenu();
+  }
+}
+
+function backToMenu(): void {
+  mode = 'menu';
+  board = null;
+  tray = [];
+  inputLocked = false;
+  $('hud').hidden = true;
+  $('progress-wrap').hidden = true;
+  $('play-ui').hidden = true;
+  scene.showDemo(true);
+  renderMenu();
+  showScreen('menu');
+}
+
+// ------------------------------------------------------------------ 菜单
+
+const LEVEL_GLYPHS = ['❀', '♣', '▲', '✦'];
+
+function renderMenu(): void {
+  const grid = $('level-grid');
+  grid.innerHTML = '';
+  LEVELS.forEach((level, index) => {
+    const locked = index > save.unlocked;
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `level-card${index === selectedLevel ? ' active' : ''}`;
+    card.disabled = locked;
+    const best = save.best[level.id];
+    const detail = locked ? '🔒 未解锁' : best ? `最佳 ${best} 步` : '点击选择';
+    card.innerHTML = `<span class="badge">${level.badge}</span>`
+      + `<span class="glyph">${LEVEL_GLYPHS[index] || '◆'}</span>`
+      + `<strong>${level.name}</strong><small>${detail}</small>`;
+    card.addEventListener('click', () => {
+      audio.unlock(); audio.click();
+      selectedLevel = index;
+      applyTheme();
+      scene.showDemo(true);
+      renderMenu();
+    });
+    grid.appendChild(card);
+  });
+  $<HTMLButtonElement>('start-btn').disabled = selectedLevel > save.unlocked;
+}
+
+// ------------------------------------------------------------------ 开局
+
+function startLevel(index: number): void {
+  if (index > save.unlocked) return;
+  selectedLevel = Math.max(0, Math.min(index, LEVELS.length - 1));
+  applyTheme();
+  const level = LEVELS[selectedLevel];
+  board = createBoard(level);
+  tray = [];
+  moves = 0;
+  inputLocked = false;
+  tools = { ...level.tools };
+  scene.showDemo(false);
+  scene.buildBoard(board);
+
+  mode = 'playing';
+  $('hud').hidden = false;
+  $('progress-wrap').hidden = false;
+  $('play-ui').hidden = false;
+  $('hud-level').textContent = level.name;
+  updateHud();
+  renderTray();
+
+  if (!save.tutorialSeen) showScreen('tutorial');
+  else showScreen(null);
+}
+
+// ------------------------------------------------------------------ 核心玩法
+
+function handlePick(id: number): void {
+  if (mode !== 'playing' || inputLocked || !board) return;
+  const tile = board.tiles[id];
+  if (!tile || tile.removed) return;
+  if (isBlocked(tile, board)) {
+    audio.blocked();
+    toast('这块被压住了，先拿走上面的');
+    return;
+  }
+
+  audio.unlock();
+  audio.pick();
+  tile.removed = true;
+  moves++;
+  tray.push(tile);
+  scene.pickTile(id);
+  scene.updateBlocked(board);
+  scene.react('pick');
+  updateHud();
+  renderTray();
+  checkTray();
+}
+
+function checkTray(): void {
+  if (!board) return;
+  const byType = new Map<number, Tile[]>();
+  tray.forEach((tile) => {
+    const list = byType.get(tile.type) || [];
+    list.push(tile);
+    byType.set(tile.type, list);
+  });
+  const triple = [...byType.values()].find((list) => list.length >= 3);
+  if (triple) {
+    const matched = triple.slice(0, 3);
+    inputLocked = true;
+    audio.match();
+    renderTray(matched.map((t) => t.id), true);
+    const tile = matched[0];
+    scene.burst(tile.type, tile.x, tile.layer * 0.24 + 0.3, tile.z);
+    window.setTimeout(() => {
+      const ids = new Set(matched.map((t) => t.id));
+      tray = tray.filter((t) => !ids.has(t.id));
+      inputLocked = false;
+      renderTray();
+      updateHud();
+      if (board && remainingCount(board) === 0 && tray.length === 0) finish(true);
+    }, 320);
+    return;
+  }
+  if (tray.length >= TRAY_SIZE) finish(false);
+}
+
+function finish(win: boolean): void {
+  if (!board || mode !== 'playing') return;
+  mode = 'result';
+  inputLocked = true;
+  const level = LEVELS[selectedLevel];
+  if (win) {
+    save.wins++;
+    const best = save.best[level.id];
+    if (!best || moves < best) save.best[level.id] = moves;
+    if (selectedLevel + 1 < LEVELS.length) save.unlocked = Math.max(save.unlocked, selectedLevel + 1);
+    writeSave(save);
+    audio.win();
+    scene.celebrate(0, true);
+  } else {
+    audio.lose();
+    scene.celebrate(0, false);
+  }
+
+  const card = $('result').querySelector('.result-card') as HTMLElement;
+  card.classList.toggle('win', win);
+  card.classList.toggle('lose', !win);
+  $('result-eyebrow').innerHTML = `<span class="dot"></span> ${win ? '挑战成功' : '挑战失败'}`;
+  $('result-title').textContent = win ? '通关啦！' : '卡槽满了…';
+  $('result-line').textContent = win
+    ? '小羊把最后一块也搬走了，下一片地形已解锁。'
+    : '七格卡槽被填满了，换个顺序再试一次吧。';
+  $('result-level').textContent = level.name;
+  $('result-moves').textContent = String(moves);
+  $('result-left').textContent = String(board ? remainingCount(board) : 0);
+  $<HTMLButtonElement>('result-next').hidden = !win || selectedLevel >= LEVELS.length - 1;
+  showScreen('result');
+}
+
+function useTool(kind: ToolKind): void {
+  if (mode !== 'playing' || inputLocked || !board) return;
+  if (tools[kind] <= 0) { toast('这个道具已经用完啦'); return; }
+  audio.unlock();
+
+  if (kind === 'hint') {
+    const id = hintTile(board, tray.map((t) => t.type));
+    if (id < 0) { toast('已经没有能拿的砖块了'); return; }
+    scene.showHint(id);
+    audio.tool();
+    toast('闪烁的这块可以拿');
+  } else if (kind === 'undo') {
+    const tile = tray.pop();
+    if (!tile) { toast('卡槽是空的'); return; }
+    tile.removed = false;
+    audio.undo();
+    scene.restoreTile(tile.id);
+    scene.updateBlocked(board);
+    renderTray();
+    updateHud();
+  } else {
+    shuffleBoard(board);
+    board.tiles.forEach((tile) => { if (!tile.removed) scene.retypeTile(tile.id, tile.type); });
+    scene.updateBlocked(board);
+    audio.tool();
+    toast('图案重新洗好了');
+  }
+
+  tools[kind]--;
+  updateHud();
+}
+
+// ------------------------------------------------------------------ 渲染小部件
+
+function renderTray(matchedIds: number[] = [], matched = false): void {
+  const trayEl = $('tray');
+  trayEl.innerHTML = '';
+  for (let i = 0; i < TRAY_SIZE; i++) {
+    const slot = document.createElement('div');
+    slot.className = 'slot';
+    const tile = tray[i];
+    if (tile) {
+      slot.classList.add('filled');
+      if (matched && matchedIds.includes(tile.id)) slot.classList.add('matched');
+      slot.style.backgroundColor = hexColor(TILE_TYPES[tile.type % TILE_TYPES.length].color);
+      slot.style.backgroundImage = `url(${iconDataUrl(tile.type, 96)})`;
+      slot.title = TILE_TYPES[tile.type % TILE_TYPES.length].name;
+    }
+    trayEl.appendChild(slot);
+  }
+  const count = $('tray-count');
+  count.textContent = `${tray.length} / ${TRAY_SIZE}`;
+  count.classList.toggle('danger', tray.length >= 5);
+}
+
+function updateHud(): void {
+  if (!board) return;
+  const left = remainingCount(board);
+  $('hud-remain').textContent = String(left);
+  $('hud-moves').textContent = String(moves);
+  const total = board.tiles.length;
+  const done = total ? ((total - left) / total) * 100 : 0;
+  ( $('progress-fill') as HTMLElement).style.width = `${done.toFixed(1)}%`;
+  $('progress-label').textContent = `${total - left} / ${total}`;
+  (['hint', 'undo', 'shuffle'] as ToolKind[]).forEach((kind) => {
+    $(`tool-${kind}`).textContent = String(tools[kind]);
+    const button = document.querySelector<HTMLButtonElement>(`.tool[data-tool="${kind}"]`);
+    if (button) button.disabled = tools[kind] <= 0 || mode !== 'playing';
+  });
+  $<HTMLButtonElement>('pause-btn').disabled = mode !== 'playing';
+}
+
+// ------------------------------------------------------------------ 事件
+
+$('start-btn').addEventListener('click', () => { audio.unlock(); audio.click(); startLevel(selectedLevel); });
+$('help-btn').addEventListener('click', () => { audio.click(); showScreen('help'); });
+$('help-close').addEventListener('click', () => { audio.click(); showScreen('menu'); });
+$('tutorial-start').addEventListener('click', () => {
+  audio.unlock(); audio.click();
+  save.tutorialSeen = true;
+  writeSave(save);
+  showScreen(null);
+});
+$('tutorial-close').addEventListener('click', () => { audio.click(); backToMenu(); });
+
+$('menu-exit-btn').addEventListener('click', exitToHub);
+$('exit-btn').addEventListener('click', exitToHub);
+$('pause-exit-btn').addEventListener('click', exitToHub);
+
+$('pause-btn').addEventListener('click', () => {
+  if (mode !== 'playing') return;
+  audio.click();
+  mode = 'paused';
+  showScreen('pause');
+  updateHud();
+});
+$('resume-btn').addEventListener('click', () => {
+  audio.click();
+  mode = 'playing';
+  showScreen(null);
+  updateHud();
+});
+$('restart-btn').addEventListener('click', () => { audio.click(); startLevel(selectedLevel); });
+$('pause-menu-btn').addEventListener('click', () => { audio.click(); backToMenu(); });
+
+$('result-next').addEventListener('click', () => { audio.click(); startLevel(Math.min(save.unlocked, LEVELS.length - 1)); });
+$('result-again').addEventListener('click', () => { audio.click(); startLevel(selectedLevel); });
+$('result-menu').addEventListener('click', () => { audio.click(); backToMenu(); });
+
+document.querySelectorAll<HTMLButtonElement>('.tool').forEach((btn) => {
+  btn.addEventListener('click', () => useTool(btn.dataset.tool as ToolKind));
+});
+
+$('sound-btn').addEventListener('click', () => {
+  audio.unlock();
+  save.sound = !save.sound;
+  audio.setEnabled(save.sound);
+  writeSave(save);
+  $('sound-btn').classList.toggle('off', !save.sound);
+  $('sound-btn').textContent = save.sound ? '♪' : '♪̸';
+  if (save.sound) audio.click();
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (!$('help').hidden) { showScreen('menu'); return; }
+    if (!$('tutorial').hidden) { backToMenu(); return; }
+    if (mode === 'playing') {
+      mode = 'paused'; showScreen('pause'); updateHud();
+    } else if (mode === 'paused') {
+      mode = 'playing'; showScreen(null); updateHud();
+    }
+    return;
+  }
+  if (mode !== 'playing') return;
+  if (event.key === '1') useTool('hint');
+  if (event.key === '2') useTool('undo');
+  if (event.key === '3') useTool('shuffle');
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && mode === 'playing') {
+    mode = 'paused';
+    showScreen('pause');
+    updateHud();
+  }
+});
+
+// ------------------------------------------------------------------ 启动
+
+$('sound-btn').classList.toggle('off', !save.sound);
+$('sound-btn').textContent = save.sound ? '♪' : '♪̸';
+scene.showDemo(true);
+renderMenu();
+showScreen('menu');
+if (window.parent !== window) window.parent.postMessage({ type: 'lowpoly:ready', game: 'sheep-sheep' }, '*');
+
+// 便于浏览器 smoke test 定位。
+(window as any).__sheep = {
+  get mode() { return mode; },
+  get board() { return board; },
+  get solution() { return board ? board.solution : []; },
+  get tray() { return tray; },
+  get save() { return save; },
+  get level() { return selectedLevel; },
+  start: startLevel,
+  pick: handlePick,
+  tool: useTool,
+  finish,
+};
