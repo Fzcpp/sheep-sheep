@@ -26,9 +26,11 @@ let board: Board | null = null;
 let tray: Tile[] = [];
 let parking: Tile[] = [];
 /** 正在飞向卡槽的牌；落地前卡槽保持空位，避免“先出现再飞过去”。 */
-const pendingArrivals = new Map<number, { ghost: HTMLImageElement; anim: Animation }>();
+const pendingArrivals = new Map<number, { ghost: HTMLImageElement; anim: Animation; cancel: () => void }>();
 let moves = 0;
 let inputLocked = false;
+/** 正在播放消除动画的牌，重建卡槽时保持消除样式。 */
+let matchIds = new Set<number>();
 /** 每次开局/回菜单递增，防止上一局的飞牌回调影响新局。 */
 let playToken = 0;
 let tools: Record<ToolKind, number> = { hint: 0, undo: 0, shuffle: 0, eject: 0 };
@@ -87,6 +89,7 @@ function backToMenu(): void {
   tray = [];
   parking = [];
   inputLocked = false;
+  matchIds = new Set();
   setViewMode('top');
   $('hud').hidden = true;
   $('progress-wrap').hidden = true;
@@ -140,6 +143,7 @@ function startLevel(index: number): void {
   parking = [];
   moves = 0;
   inputLocked = false;
+  matchIds = new Set();
   tools = { ...level.tools };
   scene.showDemo(false);
   scene.buildBoard(board);
@@ -161,7 +165,9 @@ function startLevel(index: number): void {
 // ------------------------------------------------------------------ 核心玩法
 
 function handlePick(id: number): void {
-  if (mode !== 'playing' || inputLocked || viewMode !== 'top' || !board) return;
+  // 飞行和消除动画期间都不锁点击；新的牌照常起飞，落定后再统一结算。
+  if (mode !== 'playing' || viewMode !== 'top' || !board) return;
+  if (tray.length >= TRAY_SIZE) { toast('卡槽满了，等牌落定'); return; }
   const tile = board.tiles[id];
   if (!tile || tile.removed) return;
   if (isBlocked(tile, board)) {
@@ -180,17 +186,17 @@ function handlePick(id: number): void {
   scene.updateBlocked(board);
   scene.react('pick');
   updateHud();
-  // 飞行期间锁住输入：卡槽先保持空位，落地（或超时）后才显示并结算。
-  inputLocked = true;
+  // 允许多张牌同时飞行；每张落地后才显示到卡槽，全部落定后再结算。
   flyTileToTray(tile);
 }
 
 function clearPending(): void {
-  pendingArrivals.forEach(({ ghost, anim }) => {
-    anim.cancel();
-    ghost.remove();
-  });
+  pendingArrivals.forEach((entry) => entry.cancel());
   pendingArrivals.clear();
+}
+
+function cancelPending(ids: Iterable<number>): void {
+  for (const id of ids) pendingArrivals.get(id)?.cancel();
 }
 
 /** 点牌后图标沿弧线飞进卡槽，落地后才在格子里显示这张牌。 */
@@ -199,32 +205,31 @@ function flyTileToTray(tile: Tile): void {
   let finished = false;
   const finishArrival = (): void => {
     if (finished) return;
-    finished = true;
-    if (token !== playToken) {
-      pendingArrivals.get(tile.id)?.ghost.remove();
-      pendingArrivals.delete(tile.id);
-      return;
-    }
+    if (token !== playToken) return;
     const entry = pendingArrivals.get(tile.id);
-    if (entry) {
-      entry.anim.cancel();
-      entry.ghost.remove();
-      pendingArrivals.delete(tile.id);
-    }
+    if (!entry) return;
+    finished = true;
+    entry.anim.cancel();
+    entry.ghost.remove();
+    pendingArrivals.delete(tile.id);
     renderTray();
     const landed = $('tray').children[tray.indexOf(tile)] as HTMLElement | undefined;
     if (landed) {
       landed.classList.add('landed');
       window.setTimeout(() => landed.classList.remove('landed'), 240);
     }
-    inputLocked = false;
     checkTray();
   };
 
   const start = scene.screenPos(tile.id);
   const slotIndex = tray.indexOf(tile);
   const slot = $('tray').children[slotIndex] as HTMLElement | undefined;
-  if (!start || slotIndex < 0 || !slot) { finishArrival(); return; }
+  if (!start || slotIndex < 0 || !slot) {
+    // 兜底：没有可视飞行时直接落槽。
+    renderTray();
+    checkTray();
+    return;
+  }
   const rect = slot.getBoundingClientRect();
   const ghost = document.createElement('img');
   ghost.src = iconDataUrl(tile.type, 96);
@@ -238,11 +243,21 @@ function flyTileToTray(tile: Tile): void {
     { transform: 'translate(0px, 0px) scale(1) rotate(0deg)', opacity: 1 },
     { transform: `translate(${dx * 0.5}px, ${dy * 0.42 - 78}px) scale(1.08) rotate(10deg)`, opacity: 1, offset: 0.52 },
     { transform: `translate(${dx}px, ${dy}px) scale(0.64) rotate(0deg)`, opacity: 0.95 },
-  ], { duration: 360, easing: 'cubic-bezier(.3,.72,.26,1)', fill: 'forwards' });
+  ], { duration: 340, easing: 'cubic-bezier(.3,.72,.26,1)', fill: 'forwards' });
   anim.onfinish = finishArrival;
-  pendingArrivals.set(tile.id, { ghost, anim });
+  pendingArrivals.set(tile.id, {
+    ghost,
+    anim,
+    cancel: () => {
+      if (finished) return;
+      finished = true;
+      anim.cancel();
+      ghost.remove();
+      pendingArrivals.delete(tile.id);
+    },
+  });
   renderTray();
-  // 保底：动画事件被后台节流或禁用时也必须结算，避免卡住输入。
+  // 保底：动画事件被后台节流或禁用时也必须结算。
   window.setTimeout(finishArrival, 600);
 }
 
@@ -286,13 +301,15 @@ function checkTray(): void {
   if (triple) {
     const matched = triple.slice(0, 3);
     inputLocked = true;
+    matchIds = new Set(matched.map((t) => t.id));
     audio.match();
     floatText('三连消除！');
-    renderTray(matched.map((t) => t.id), true);
+    renderTray([...matchIds], true);
     const tile = matched[0];
     scene.burst(tile.type, tile.x, tile.layer * 0.3 + 0.3, tile.z);
     window.setTimeout(() => {
-      const ids = new Set(matched.map((t) => t.id));
+      const ids = matchIds;
+      matchIds = new Set();
       tray = tray.filter((t) => !ids.has(t.id));
       inputLocked = false;
       renderTray();
@@ -309,6 +326,7 @@ function finish(win: boolean): void {
   if (!board || mode !== 'playing') return;
   mode = 'result';
   inputLocked = true;
+  matchIds = new Set();
   clearPending();
   const level = LEVELS[selectedLevel];
   if (win) {
@@ -360,6 +378,7 @@ function useTool(kind: ToolKind): void {
   } else if (kind === 'undo') {
     const tile = tray[tray.length - 1];
     if (!tile) { toast('卡槽是空的'); return; }
+    cancelPending([tile.id]);
     tray.pop();
     tile.removed = false;
     audio.undo();
@@ -370,7 +389,9 @@ function useTool(kind: ToolKind): void {
   } else if (kind === 'eject') {
     if (parking.length > 0) { toast('暂存区已经用过啦'); return; }
     if (tray.length === 0) { toast('卡槽是空的'); return; }
-    parking = tray.slice(0, 3);
+    const moved = tray.slice(0, 3);
+    cancelPending(moved.map((t) => t.id));
+    parking = moved;
     tray = tray.slice(3);
     audio.tool();
     renderTray();
@@ -402,7 +423,7 @@ function renderTray(matchedIds: number[] = [], matched = false): void {
       slot.classList.add('incoming');
     } else if (tile) {
       slot.classList.add('filled');
-      if (matched && matchedIds.includes(tile.id)) slot.classList.add('matched');
+      if ((matched && matchedIds.includes(tile.id)) || matchIds.has(tile.id)) slot.classList.add('matched');
       slot.style.backgroundColor = hexColor(TILE_TYPES[tile.type % TILE_TYPES.length].color);
       slot.style.backgroundImage = `url(${iconDataUrl(tile.type, 96)})`;
       slot.title = TILE_TYPES[tile.type % TILE_TYPES.length].name;
