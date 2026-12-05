@@ -149,6 +149,11 @@ h1, h2, p { margin-top: 0; }
 }
 .icon-btn:hover { background: rgba(255,255,255,.14); }
 .icon-btn.off { color: var(--muted); opacity: .55; }
+.icon-btn.view-btn {
+  width: auto; min-width: 52px; padding: 0 11px;
+  color: var(--accent); border-color: var(--accent); font-size: 13px;
+}
+.icon-btn.view-btn.orbit { color: #fff2b0; border-color: #fff2b0; }
 
 .progress-wrap {
   position: fixed; z-index: 10; top: 70px; left: 50%; transform: translateX(-50%);
@@ -188,12 +193,29 @@ h1, h2, p { margin-top: 0; }
   padding: 0 4px; border-radius: 10px; background: var(--accent); color: #10200f;
   font-size: 11px; font-style: normal; font-weight: 900; line-height: 20px;
 }
+.orbit-banner {
+  position: absolute; top: 116px; left: 50%; transform: translateX(-50%);
+  padding: 8px 16px; border-radius: 12px; white-space: nowrap;
+  background: rgba(9, 22, 19, .86); border: 1px solid #fff2b0; color: #fff2b0;
+  font-size: 12px; font-weight: 700;
+}
 .tray-panel {
   position: absolute; left: 50%; bottom: max(18px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
   padding: 10px 14px 13px; border: 1px solid var(--line); border-radius: 18px;
   background: rgba(8, 20, 17, .84); box-shadow: var(--shadow);
 }
+.parking-row {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--line);
+  color: var(--muted); font-size: 11px;
+}
+.parking-slots { display: flex; gap: 5px; }
+.park-slot {
+  width: 38px; height: 38px; padding: 0; border-radius: 9px;
+  border: 1px solid var(--accent); background-size: cover; background-position: center;
+}
+.park-slot:hover { transform: translateY(-2px); }
 .tray-head {
   display: flex; justify-content: space-between; align-items: baseline;
   margin-bottom: 7px; color: var(--muted); font-size: 11px;

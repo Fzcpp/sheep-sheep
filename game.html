@@ -19,6 +19,7 @@
     <div class="stat"><small>步数</small><strong id="hud-moves">0</strong></div>
   </div>
   <div class="hud-right">
+    <button class="icon-btn view-btn" id="view-btn" type="button" title="切换俯视 / 3D 浏览" aria-label="切换视角">俯视</button>
     <button class="icon-btn" id="sound-btn" type="button" title="音效开关" aria-label="音效开关">♪</button>
     <button class="icon-btn" id="pause-btn" type="button" title="暂停" aria-label="暂停">Ⅱ</button>
     <button class="icon-btn" id="exit-btn" type="button" title="返回游戏厅" aria-label="返回游戏厅">✕</button>
@@ -41,7 +42,7 @@
       <button class="btn secondary" id="help-btn" type="button">玩法说明</button>
       <button class="btn ghost" id="menu-exit-btn" type="button">返回游戏厅</button>
     </div>
-    <p class="hint-line">点选没被压住的方块 · <kbd>1</kbd> 提示 · <kbd>2</kbd> 撤回 · <kbd>3</kbd> 洗牌 · <kbd>Esc</kbd> 暂停</p>
+    <p class="hint-line">点亮的牌才能拿 · <kbd>1</kbd> 提示 · <kbd>2</kbd> 撤回 · <kbd>3</kbd> 洗牌 · <kbd>4</kbd> 移出 · <kbd>Esc</kbd> 暂停<br>顶栏「俯视 / 3D」可切换视角：3D 模式拖动旋转、滚轮缩放。</p>
   </div>
 </section>
 
@@ -50,8 +51,11 @@
     <button class="tool" data-tool="hint" type="button"><span class="tool-icon">✦</span><b>提示</b><i id="tool-hint">0</i></button>
     <button class="tool" data-tool="undo" type="button"><span class="tool-icon">↶</span><b>撤回</b><i id="tool-undo">0</i></button>
     <button class="tool" data-tool="shuffle" type="button"><span class="tool-icon">⇄</span><b>洗牌</b><i id="tool-shuffle">0</i></button>
+    <button class="tool" data-tool="eject" type="button"><span class="tool-icon">⇥</span><b>移出</b><i id="tool-eject">0</i></button>
   </div>
+  <div class="orbit-banner" id="orbit-banner" hidden>3D 浏览模式 · 拖动旋转 · 滚轮缩放 · 点右上角「俯视」回到玩法视角</div>
   <div class="tray-panel">
+    <div class="parking-row" id="parking-row" hidden><span>移出暂存</span><div class="parking-slots" id="parking-slots"></div></div>
     <div class="tray-head"><span>卡槽</span><b id="tray-count">0 / 7</b></div>
     <div class="tray" id="tray" aria-label="卡槽"></div>
   </div>
@@ -64,7 +68,7 @@
     <div class="steps">
       <div class="step"><span>1</span><div><b>点亮的才能拿</b><p>被上层砖块压住的会变暗，只有最上面那层可以点。</p></div><i>▣</i></div>
       <div class="step"><span>2</span><div><b>三张一样就消</b><p>送进卡槽后，凑齐三张相同图案会自动消除，卡槽会腾出空间。</p></div><i>✦</i></div>
-      <div class="step"><span>3</span><div><b>别把七格填满</b><p>卡槽只有七格，塞满就输。提示、撤回、洗牌每关次数有限。</p></div><i>⚠</i></div>
+      <div class="step"><span>3</span><div><b>别把七格填满</b><p>卡槽只有七格。移出能把前三张挪到旁边暂存，撤回、洗牌也能救急，每关各一次。</p></div><i>⚠</i></div>
     </div>
     <div class="menu-row">
       <button class="btn primary" id="tutorial-start" type="button">知道了，开始玩</button>
@@ -77,15 +81,16 @@
   <div class="card help-card">
     <p class="eyebrow"><span class="dot"></span> 玩法说明</p>
     <h2>羊了个羊 3D</h2>
-    <p class="lead">在立体小岛上点击最上层的图案，把它送进下方卡槽。卡槽里集齐三张相同图案就会消除；一旦七格被填满且没有三张相同，挑战失败。</p>
+    <p class="lead">默认正俯视牌阵，点击最上层的图案送进下方卡槽。集齐三张相同图案就会消除；七格被填满且没有三连就失败。顶栏可切换「3D 浏览」：拖动旋转、滚轮缩放，从侧面看清叠了多少层，再切回俯视继续玩。</p>
     <ul class="rules">
-      <li><b>遮挡</b>变暗的砖块被上层压住，要先拿走上面的。</li>
-      <li><b>提示</b>高亮一块安全砖块，优先帮你凑三张。</li>
+      <li><b>遮挡</b>变暗的牌被上层压住，要先拿走上面的。</li>
+      <li><b>移出</b>把卡槽前三张挪到暂存区，点暂存牌可取回。</li>
       <li><b>撤回</b>把最后一张砖块放回原位。</li>
       <li><b>洗牌</b>重新排列剩余砖块图案，数量不变。</li>
-      <li><b>通关</b>清空全部砖块，解锁下一片地形。</li>
+      <li><b>抽卡塔</b>画面两侧的竖塔每次只能拿最上面一张。</li>
+      <li><b>通关</b>清空全部砖块，加入羊群并解锁下一关。</li>
     </ul>
-    <p class="note">键盘 <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> 对应三个道具，<kbd>Esc</kbd> 暂停。本作为非官方练习作品，全部图形与音效为程序生成。</p>
+    <p class="note">键盘 <kbd>1</kbd> 提示 / <kbd>2</kbd> 撤回 / <kbd>3</kbd> 洗牌 / <kbd>4</kbd> 移出，<kbd>Esc</kbd> 暂停。本作为非官方练习作品，图形与音效均为程序原创生成。</p>
     <div class="menu-row"><button class="btn primary" id="help-close" type="button">返回</button></div>
   </div>
 </section>

@@ -1,10 +1,10 @@
-/** 羊了个羊 3D · 状态机与界面接线。 */
+/** 羊了个羊 3D · 状态机与界面接线（正俯视玩法 + 3D 浏览模式）。 */
 
 import { AudioKit } from './audio';
 import { Board, Tile, createBoard, hintTile, isBlocked, remainingCount, shuffleBoard } from './board';
 import { LEVELS, TILE_TYPES, TRAY_SIZE, Theme } from './config';
 import { hexColor, iconDataUrl } from './icons';
-import { SceneView } from './scene';
+import { SceneView, ViewMode } from './scene';
 import { loadSave, SaveData, writeSave } from './storage';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -13,19 +13,21 @@ const screens = {
 };
 
 type Mode = 'menu' | 'playing' | 'paused' | 'result';
-type ToolKind = 'hint' | 'undo' | 'shuffle';
+type ToolKind = 'hint' | 'undo' | 'shuffle' | 'eject';
 
 const save: SaveData = loadSave();
 const audio = new AudioKit();
 audio.setEnabled(save.sound);
 
 let mode: Mode = 'menu';
+let viewMode: ViewMode = 'top';
 let selectedLevel = Math.min(save.unlocked, LEVELS.length - 1);
 let board: Board | null = null;
 let tray: Tile[] = [];
+let parking: Tile[] = [];
 let moves = 0;
 let inputLocked = false;
-let tools: Record<ToolKind, number> = { hint: 0, undo: 0, shuffle: 0 };
+let tools: Record<ToolKind, number> = { hint: 0, undo: 0, shuffle: 0, eject: 0 };
 let toastTimer = 0;
 
 const scene = new SceneView($<HTMLCanvasElement>('stage'), LEVELS[selectedLevel].theme, { onPick: handlePick });
@@ -54,6 +56,16 @@ function toast(text: string): void {
   toastTimer = window.setTimeout(() => { el.hidden = true; }, 1900);
 }
 
+function setViewMode(next: ViewMode): void {
+  viewMode = next;
+  scene.setViewMode(next);
+  const btn = $('view-btn');
+  btn.textContent = next === 'top' ? '俯视' : '3D';
+  btn.classList.toggle('orbit', next === 'orbit');
+  $('orbit-banner').hidden = next !== 'orbit';
+  updateHud();
+}
+
 function exitToHub(): void {
   audio.click();
   if (window.parent !== window) {
@@ -67,7 +79,9 @@ function backToMenu(): void {
   mode = 'menu';
   board = null;
   tray = [];
+  parking = [];
   inputLocked = false;
+  setViewMode('top');
   $('hud').hidden = true;
   $('progress-wrap').hidden = true;
   $('play-ui').hidden = true;
@@ -115,11 +129,13 @@ function startLevel(index: number): void {
   const level = LEVELS[selectedLevel];
   board = createBoard(level);
   tray = [];
+  parking = [];
   moves = 0;
   inputLocked = false;
   tools = { ...level.tools };
   scene.showDemo(false);
   scene.buildBoard(board);
+  setViewMode('top');
 
   mode = 'playing';
   $('hud').hidden = false;
@@ -128,6 +144,7 @@ function startLevel(index: number): void {
   $('hud-level').textContent = level.name;
   updateHud();
   renderTray();
+  renderParking();
 
   if (!save.tutorialSeen) showScreen('tutorial');
   else showScreen(null);
@@ -136,12 +153,12 @@ function startLevel(index: number): void {
 // ------------------------------------------------------------------ 核心玩法
 
 function handlePick(id: number): void {
-  if (mode !== 'playing' || inputLocked || !board) return;
+  if (mode !== 'playing' || inputLocked || viewMode !== 'top' || !board) return;
   const tile = board.tiles[id];
   if (!tile || tile.removed) return;
   if (isBlocked(tile, board)) {
     audio.blocked();
-    toast('这块被压住了，先拿走上面的');
+    toast('这张被压住了，先拿走上面的');
     return;
   }
 
@@ -173,14 +190,14 @@ function checkTray(): void {
     audio.match();
     renderTray(matched.map((t) => t.id), true);
     const tile = matched[0];
-    scene.burst(tile.type, tile.x, tile.layer * 0.24 + 0.3, tile.z);
+    scene.burst(tile.type, tile.x, tile.layer * 0.3 + 0.3, tile.z);
     window.setTimeout(() => {
       const ids = new Set(matched.map((t) => t.id));
       tray = tray.filter((t) => !ids.has(t.id));
       inputLocked = false;
       renderTray();
       updateHud();
-      if (board && remainingCount(board) === 0 && tray.length === 0) finish(true);
+      if (board && remainingCount(board) === 0 && tray.length === 0 && parking.length === 0) finish(true);
     }, 320);
     return;
   }
@@ -208,10 +225,10 @@ function finish(win: boolean): void {
   const card = $('result').querySelector('.result-card') as HTMLElement;
   card.classList.toggle('win', win);
   card.classList.toggle('lose', !win);
-  $('result-eyebrow').innerHTML = `<span class="dot"></span> ${win ? '挑战成功' : '挑战失败'}`;
-  $('result-title').textContent = win ? '通关啦！' : '卡槽满了…';
+  $('result-eyebrow').innerHTML = `<span class="dot"></span> ${win ? '加入羊群' : '挑战失败'}`;
+  $('result-title').textContent = win ? '恭喜，羊群有你！' : '卡槽满了…';
   $('result-line').textContent = win
-    ? '小羊把最后一块也搬走了，下一片地形已解锁。'
+    ? '你把最后一张牌也消掉了，下一关已经解锁。'
     : '七格卡槽被填满了，换个顺序再试一次吧。';
   $('result-level').textContent = level.name;
   $('result-moves').textContent = String(moves);
@@ -221,16 +238,17 @@ function finish(win: boolean): void {
 }
 
 function useTool(kind: ToolKind): void {
-  if (mode !== 'playing' || inputLocked || !board) return;
+  if (mode !== 'playing' || inputLocked || viewMode !== 'top' || !board) return;
   if (tools[kind] <= 0) { toast('这个道具已经用完啦'); return; }
   audio.unlock();
 
   if (kind === 'hint') {
-    const id = hintTile(board, tray.map((t) => t.type));
-    if (id < 0) { toast('已经没有能拿的砖块了'); return; }
+    const types = [...tray, ...parking].map((t) => t.type);
+    const id = hintTile(board, types);
+    if (id < 0) { toast('已经没有能拿的牌了'); return; }
     scene.showHint(id);
     audio.tool();
-    toast('闪烁的这块可以拿');
+    toast('闪烁的那张可以拿');
   } else if (kind === 'undo') {
     const tile = tray.pop();
     if (!tile) { toast('卡槽是空的'); return; }
@@ -240,12 +258,22 @@ function useTool(kind: ToolKind): void {
     scene.updateBlocked(board);
     renderTray();
     updateHud();
+  } else if (kind === 'eject') {
+    if (parking.length > 0) { toast('暂存区已经用过啦'); return; }
+    if (tray.length === 0) { toast('卡槽是空的'); return; }
+    parking = tray.slice(0, 3);
+    tray = tray.slice(3);
+    audio.tool();
+    renderTray();
+    renderParking();
+    updateHud();
+    toast('已移出，点暂存区的牌可以取回');
   } else {
     shuffleBoard(board);
     board.tiles.forEach((tile) => { if (!tile.removed) scene.retypeTile(tile.id, tile.type); });
     scene.updateBlocked(board);
     audio.tool();
-    toast('图案重新洗好了');
+    toast('牌面重新洗好了');
   }
 
   tools[kind]--;
@@ -275,6 +303,33 @@ function renderTray(matchedIds: number[] = [], matched = false): void {
   count.classList.toggle('danger', tray.length >= 5);
 }
 
+function renderParking(): void {
+  const row = $('parking-row');
+  const slots = $('parking-slots');
+  row.hidden = parking.length === 0;
+  slots.innerHTML = '';
+  parking.forEach((tile) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'park-slot';
+    btn.title = `取回 ${TILE_TYPES[tile.type % TILE_TYPES.length].name}`;
+    btn.style.backgroundColor = hexColor(TILE_TYPES[tile.type % TILE_TYPES.length].color);
+    btn.style.backgroundImage = `url(${iconDataUrl(tile.type, 80)})`;
+    btn.addEventListener('click', () => {
+      if (mode !== 'playing' || inputLocked || viewMode !== 'top') return;
+      if (tray.length >= TRAY_SIZE) { toast('卡槽满了，先消掉几张'); return; }
+      tray.push(tile);
+      parking = parking.filter((p) => p !== tile);
+      audio.pick();
+      renderTray();
+      renderParking();
+      updateHud();
+      checkTray();
+    });
+    slots.appendChild(btn);
+  });
+}
+
 function updateHud(): void {
   if (!board) return;
   const left = remainingCount(board);
@@ -282,18 +337,20 @@ function updateHud(): void {
   $('hud-moves').textContent = String(moves);
   const total = board.tiles.length;
   const done = total ? ((total - left) / total) * 100 : 0;
-  ( $('progress-fill') as HTMLElement).style.width = `${done.toFixed(1)}%`;
+  $('progress-fill').style.width = `${done.toFixed(1)}%`;
   $('progress-label').textContent = `${total - left} / ${total}`;
-  (['hint', 'undo', 'shuffle'] as ToolKind[]).forEach((kind) => {
+  (['hint', 'undo', 'shuffle', 'eject'] as ToolKind[]).forEach((kind) => {
     $(`tool-${kind}`).textContent = String(tools[kind]);
     const button = document.querySelector<HTMLButtonElement>(`.tool[data-tool="${kind}"]`);
-    if (button) button.disabled = tools[kind] <= 0 || mode !== 'playing';
+    if (button) button.disabled = tools[kind] <= 0 || mode !== 'playing' || viewMode !== 'top';
   });
   $<HTMLButtonElement>('pause-btn').disabled = mode !== 'playing';
+  $<HTMLButtonElement>('view-btn').disabled = mode !== 'playing' && mode !== 'paused';
 }
 
 // ------------------------------------------------------------------ 事件
 
+$('view-btn').addEventListener('click', () => { audio.click(); setViewMode(viewMode === 'top' ? 'orbit' : 'top'); });
 $('start-btn').addEventListener('click', () => { audio.unlock(); audio.click(); startLevel(selectedLevel); });
 $('help-btn').addEventListener('click', () => { audio.click(); showScreen('help'); });
 $('help-close').addEventListener('click', () => { audio.click(); showScreen('menu'); });
@@ -354,10 +411,11 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (mode !== 'playing') return;
+  if (mode !== 'playing' || viewMode !== 'top') return;
   if (event.key === '1') useTool('hint');
   if (event.key === '2') useTool('undo');
   if (event.key === '3') useTool('shuffle');
+  if (event.key === '4') useTool('eject');
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -380,13 +438,16 @@ if (window.parent !== window) window.parent.postMessage({ type: 'lowpoly:ready',
 // 便于浏览器 smoke test 定位。
 (window as any).__sheep = {
   get mode() { return mode; },
+  get view() { return viewMode; },
   get board() { return board; },
   get solution() { return board ? board.solution : []; },
   get tray() { return tray; },
+  get parking() { return parking; },
   get save() { return save; },
   get level() { return selectedLevel; },
   start: startLevel,
   pick: handlePick,
   tool: useTool,
+  viewMode: setViewMode,
   finish,
 };

@@ -1,10 +1,10 @@
-/** Three.js 立体小岛：砖块、地形、小羊与动画。 */
+/** Three.js 场景：默认正俯视玩法视角，可切换 3D 浏览模式旋转查看牌堆。 */
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Board, Tile, isBlocked } from './board';
 import { CELL, LAYER_HEIGHT, TILE_TYPES, Theme } from './config';
-import { createIconCanvas, hexColor } from './icons';
+import { createIconCanvas } from './icons';
 
 type Tween = {
   mesh: THREE.Object3D;
@@ -17,15 +17,16 @@ type Tween = {
 };
 
 type Particle = { mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number; max: number };
-
 type MaterialSet = { normal: THREE.Material[]; dim: THREE.Material[] };
+export type ViewMode = 'top' | 'orbit';
 
 interface Hooks { onPick: (id: number) => void }
 
 export class SceneView {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera: THREE.PerspectiveCamera;
+  readonly topCamera: THREE.OrthographicCamera;
+  readonly orbitCamera: THREE.PerspectiveCamera;
 
   private tileGroup = new THREE.Group();
   private demoGroup = new THREE.Group();
@@ -35,7 +36,7 @@ export class SceneView {
   private sets = new Map<number, MaterialSet>();
   private tweens: Tween[] = [];
   private particles: Particle[] = [];
-  private tileGeometry = new THREE.BoxGeometry(CELL * 0.94, 0.26, CELL * 0.94);
+  private tileGeometry = new THREE.BoxGeometry(CELL * 0.98, 0.28, CELL * 0.98);
   private grassMat!: THREE.MeshStandardMaterial;
   private darkMat!: THREE.MeshStandardMaterial;
   private soilMat!: THREE.MeshStandardMaterial;
@@ -53,8 +54,12 @@ export class SceneView {
 
   private clock = new THREE.Clock();
   private time = 0;
-  private pointer = { x: 0, y: 0 };
-  private parallax = { x: 0, y: 0 };
+  private viewMode: ViewMode = 'top';
+  private orbitYaw = 0;
+  private orbitPitch = 0.88;
+  private orbitRadius = 19;
+  private dragging = false;
+  private lastPointer = { x: 0, y: 0 };
   private hintId = -1;
   private hintUntil = 0;
   private raycaster = new THREE.Raycaster();
@@ -67,37 +72,53 @@ export class SceneView {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-    this.camera = new THREE.PerspectiveCamera(44, 1, 0.1, 120);
-    this.camera.position.set(0, 12.4, 14.2);
-    this.camera.lookAt(0, 0.6, 0);
+    // 正俯视：正交相机，屏幕上方对应 -Z，看起来就是原作的平面牌阵。
+    this.topCamera = new THREE.OrthographicCamera(-6.3, 6.3, 4.7, -4.7, 0.1, 100);
+    this.topCamera.up.set(0, 0, -1);
+    this.topCamera.position.set(0, 26, 0);
+    this.topCamera.lookAt(0, 0, 0);
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x647464, 1.25));
-    const sun = new THREE.DirectionalLight(0xfff4df, 2.15);
-    sun.position.set(-6, 13, 8);
+    this.orbitCamera = new THREE.PerspectiveCamera(46, 1, 0.1, 120);
+
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x647464, 1.35));
+    const sun = new THREE.DirectionalLight(0xfff4df, 2.1);
+    sun.position.set(-6, 14, 8);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -11;
-    sun.shadow.camera.right = 11;
-    sun.shadow.camera.top = 11;
-    sun.shadow.camera.bottom = -11;
+    sun.shadow.camera.left = -12;
+    sun.shadow.camera.right = 12;
+    sun.shadow.camera.top = 12;
+    sun.shadow.camera.bottom = -12;
     sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 40;
+    sun.shadow.camera.far = 42;
     sun.shadow.bias = -0.0015;
     this.scene.add(sun);
-    const fill = new THREE.DirectionalLight(0xbfe6ff, 0.55);
+    const fill = new THREE.DirectionalLight(0xbfe6ff, 0.5);
     fill.position.set(8, 6, -9);
     this.scene.add(fill);
 
     this.scene.add(this.tileGroup, this.demoGroup, this.decorGroup, this.particleGroup);
     this.applyTheme(theme);
     this.buildSheep();
+    this.updateOrbitCamera();
 
     window.addEventListener('resize', this.resize);
+    window.addEventListener('pointerup', this.onPointerUp);
+    canvas.addEventListener('pointerdown', this.onPointerDown);
     canvas.addEventListener('pointermove', this.onPointerMove);
     canvas.addEventListener('pointerleave', this.onPointerLeave);
-    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.resize();
     requestAnimationFrame(this.frame);
+  }
+
+  get camera(): THREE.Camera { return this.viewMode === 'top' ? this.topCamera : this.orbitCamera; }
+  get mode(): ViewMode { return this.viewMode; }
+
+  setViewMode(mode: ViewMode): void {
+    this.viewMode = mode;
+    this.dragging = false;
+    this.hintId = -1;
   }
 
   // ---------------------------------------------------------------- 主题 / 地形
@@ -105,7 +126,7 @@ export class SceneView {
   applyTheme(theme: Theme): void {
     this.theme = theme;
     this.scene.background = new THREE.Color(theme.sky);
-    this.scene.fog = new THREE.Fog(theme.fog, 22, 48);
+    this.scene.fog = new THREE.Fog(theme.fog, 26, 55);
     if (!this.grassMat) {
       this.grassMat = new THREE.MeshStandardMaterial({ color: theme.grass, roughness: 1, flatShading: true });
       this.darkMat = new THREE.MeshStandardMaterial({ color: theme.grassDark, roughness: 1, flatShading: true });
@@ -128,20 +149,19 @@ export class SceneView {
 
   private buildIsland(): void {
     const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(6.5, 5.6, 1.5, 12, 1),
+      new THREE.CylinderGeometry(8.2, 7.1, 1.5, 12, 1),
       [this.soilMat, this.grassMat, this.soilMat],
     );
     base.position.y = -0.76;
     base.receiveShadow = true;
     this.scene.add(base);
 
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(6.48, 6.48, 0.1, 12), this.darkMat);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(8.18, 8.18, 0.1, 12), this.darkMat);
     cap.position.y = -0.02;
     cap.receiveShadow = true;
     this.scene.add(cap);
 
-    // 小岛中央的浅色空地，砖块塔就立在它上面。
-    const clearing = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.4, 0.08, 12), this.pathMat);
+    const clearing = new THREE.Mesh(new THREE.CylinderGeometry(6.0, 6.0, 0.08, 12), this.pathMat);
     clearing.position.y = 0.04;
     clearing.receiveShadow = true;
     this.scene.add(clearing);
@@ -171,46 +191,36 @@ export class SceneView {
       m.castShadow = true;
       this.decorGroup.add(m);
     };
-    const tuft = (x: number, z: number) => {
-      const m = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 4), this.grassMat);
-      m.position.set(x, 0.18, z);
-      this.decorGroup.add(m);
-    };
     const spots: Array<[number, number]> = [
-      [-5.0, -1.9], [-4.9, 1.6], [-3.3, 4.4], [-0.6, 5.3], [2.4, 4.9], [4.9, 2.5], [5.2, -2.2], [2.9, -4.9], [-1.4, -5.2], [-4.4, -3.6],
+      [-6.5, -2.4], [-6.3, 2.1], [-4.5, 5.7], [-0.9, 6.8], [3.2, 6.3], [6.4, 3.3],
+      [6.8, -2.9], [3.8, -6.4], [-1.9, -6.7], [-5.8, -4.6],
     ];
     spots.forEach(([x, z], i) => {
-      if (i % 3 === 1) rock(x, z, 0.28 + (i % 3) * 0.08);
-      else tree(x, z, 0.78 + (i % 4) * 0.12);
-      tuft(x + 0.5, z + 0.35);
-      tuft(x - 0.4, z - 0.3);
+      if (i % 3 === 1) rock(x, z, 0.26 + (i % 3) * 0.07);
+      else tree(x, z, 0.8 + (i % 4) * 0.13);
     });
   }
 
   // ---------------------------------------------------------------- 小羊
 
   private buildSheep(): void {
-    this.sheep.position.set(4.1, this.sheepBaseY, 3.0);
+    this.sheep.position.set(6.1, this.sheepBaseY, 4.7);
     this.sheep.rotation.y = -0.55;
     this.scene.add(this.sheep);
-    const manifestUrl = 'assets/models/generated/manifest.json';
-    fetch(manifestUrl)
+    fetch('assets/models/generated/manifest.json')
       .then((r) => (r.ok ? r.json() : {}))
       .then((m: Record<string, string>) => this.attachSheep(m['sheep.glb'] || '1'))
       .catch(() => this.attachSheep('1'));
   }
 
   private attachSheep(version: string): void {
-    const loader = new GLTFLoader();
-    loader.load(
+    new GLTFLoader().load(
       `assets/models/generated/sheep.glb?v=${version}`,
       (gltf) => {
-        const model = gltf.scene;
-        model.traverse((obj) => {
+        gltf.scene.traverse((obj) => {
           if (obj instanceof THREE.Mesh) { obj.castShadow = true; obj.receiveShadow = true; }
         });
-        model.scale.setScalar(1.0);
-        this.sheep.add(model);
+        this.sheep.add(gltf.scene);
       },
       undefined,
       () => this.sheep.add(this.fallbackSheep()),
@@ -266,10 +276,10 @@ export class SceneView {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     const color = new THREE.Color(TILE_TYPES[type % TILE_TYPES.length].color);
-    const top = new THREE.MeshStandardMaterial({ map: tex, color: 0xffffff, roughness: 0.6, metalness: 0.02 });
+    const top = new THREE.MeshStandardMaterial({ map: tex, color: 0xffffff, roughness: 0.58, metalness: 0.02 });
     const side = new THREE.MeshStandardMaterial({ color, roughness: 0.8, flatShading: true });
-    const dimTop = new THREE.MeshStandardMaterial({ map: tex, color: 0x777777, roughness: 0.85 });
-    const dimSide = new THREE.MeshStandardMaterial({ color: color.clone().multiplyScalar(0.62), roughness: 0.9, flatShading: true });
+    const dimTop = new THREE.MeshStandardMaterial({ map: tex, color: 0x969696, roughness: 0.9 });
+    const dimSide = new THREE.MeshStandardMaterial({ color: color.clone().multiplyScalar(0.72), roughness: 0.9, flatShading: true });
     const set = {
       normal: [side, side, top, side, side, side],
       dim: [dimSide, dimSide, dimTop, dimSide, dimSide, dimSide],
@@ -280,7 +290,7 @@ export class SceneView {
 
   private makeTileMesh(tile: Tile): THREE.Mesh {
     const mesh = new THREE.Mesh(this.tileGeometry, this.setFor(tile.type).normal);
-    const baseY = tile.layer * LAYER_HEIGHT + 0.13;
+    const baseY = tile.layer * LAYER_HEIGHT + 0.14;
     mesh.position.set(tile.x, baseY, tile.z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -309,7 +319,7 @@ export class SceneView {
       const blocked = isBlocked(tile, board);
       mesh.userData.blocked = blocked;
       mesh.material = this.setFor(tile.type)[blocked ? 'dim' : 'normal'];
-      mesh.position.y = mesh.userData.baseY - (blocked ? 0.035 : 0);
+      mesh.position.y = mesh.userData.baseY - (blocked ? 0.03 : 0);
     }
   }
 
@@ -320,10 +330,10 @@ export class SceneView {
     mesh.material = this.setFor(type)[mesh.userData.blocked ? 'dim' : 'normal'];
   }
 
-  pickTile(id: number, onDone?: () => void): void {
+  pickTile(id: number): void {
     const mesh = this.tileMeshes.get(id);
-    if (!mesh || !mesh.visible) { onDone?.(); return; }
-    this.tweens.push({ mesh, t: 0, dur: 0.26, fromY: mesh.position.y, toY: mesh.position.y + 0.85, kind: 'pick', onDone });
+    if (!mesh || !mesh.visible) return;
+    this.tweens.push({ mesh, t: 0, dur: 0.26, fromY: mesh.position.y, toY: mesh.position.y + 0.85, kind: 'pick' });
   }
 
   restoreTile(id: number): void {
@@ -363,12 +373,10 @@ export class SceneView {
     this.react(win ? 'win' : 'lose');
     if (win) {
       for (let i = 0; i < 4; i++) {
-        this.burst((type + i) % TILE_TYPES.length, (Math.random() - 0.5) * 4, 1.2, (Math.random() - 0.5) * 4);
+        this.burst((type + i) % TILE_TYPES.length, (Math.random() - 0.5) * 5, 1.2, (Math.random() - 0.5) * 5);
       }
     }
   }
-
-  // ---------------------------------------------------------------- 菜单展示
 
   showDemo(show: boolean): void {
     this.demoGroup.clear();
@@ -378,39 +386,55 @@ export class SceneView {
       [-1.05, 0.18, 1, 4], [0.05, 0.18, 1, 5], [1.1, 0.18, 1, 0], [0.05, 0.36, 2, 5],
     ];
     for (const [x, y, layer, type] of layout) {
-      const tile = { id: -layer * 10 - type - 1, type, col: 0, row: 0, layer, x, z: -0.15, removed: false };
+      const tile = { id: -layer * 10 - type - 1, type, col: 0, row: 0, layer, x, z: -0.15, removed: false, zone: 'pile' as const };
       const mesh = this.makeTileMesh(tile);
       mesh.position.y = y + 0.13 + layer * 0.06;
       this.demoGroup.add(mesh);
     }
   }
 
-  // ---------------------------------------------------------------- 输入 / 循环
+  // ---------------------------------------------------------------- 相机 / 输入
+
+  private updateOrbitCamera(): void {
+    const h = Math.cos(this.orbitPitch) * this.orbitRadius;
+    this.orbitCamera.position.set(
+      Math.sin(this.orbitYaw) * h,
+      Math.sin(this.orbitPitch) * this.orbitRadius,
+      Math.cos(this.orbitYaw) * h,
+    );
+    this.orbitCamera.up.set(0, 1, 0);
+    this.orbitCamera.lookAt(0, 0.8, 0);
+  }
 
   private resize = (): void => {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.fov = w / h < 0.9 ? 58 : 44;
-    this.camera.updateProjectionMatrix();
+    const aspect = w / h;
+    const worldW = 12.6;
+    const worldH = Math.max(9.4, worldW / aspect);
+    this.topCamera.left = -worldW / 2;
+    this.topCamera.right = worldW / 2;
+    this.topCamera.top = worldH / 2;
+    this.topCamera.bottom = -worldH / 2;
+    this.topCamera.updateProjectionMatrix();
+    this.orbitCamera.aspect = aspect;
+    this.orbitCamera.updateProjectionMatrix();
   };
-
-  private onPointerMove = (event: PointerEvent): void => {
-    this.pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
-    this.pointer.y = (event.clientY / window.innerHeight) * 2 - 1;
-  };
-
-  private onPointerLeave = (): void => { this.pointer.x = 0; this.pointer.y = 0; };
 
   private onPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
+    if (this.viewMode === 'orbit') {
+      this.dragging = true;
+      this.lastPointer = { x: event.clientX, y: event.clientY };
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.topCamera);
     const candidates: THREE.Object3D[] = [];
     this.tileGroup.traverse((obj) => {
       if (obj instanceof THREE.Mesh && obj.visible && !obj.userData.blocked) candidates.push(obj);
@@ -419,17 +443,33 @@ export class SceneView {
     if (hit) this.hooks.onPick(hit.object.userData.tileId as number);
   };
 
+  private onPointerMove = (event: PointerEvent): void => {
+    if (!this.dragging || this.viewMode !== 'orbit') return;
+    const dx = event.clientX - this.lastPointer.x;
+    const dy = event.clientY - this.lastPointer.y;
+    this.lastPointer = { x: event.clientX, y: event.clientY };
+    this.orbitYaw -= dx * 0.006;
+    this.orbitPitch = Math.max(0.22, Math.min(1.46, this.orbitPitch + dy * 0.005));
+    this.updateOrbitCamera();
+  };
+
+  private onPointerUp = (): void => { this.dragging = false; };
+  private onPointerLeave = (): void => { this.dragging = false; };
+
+  private onWheel = (event: WheelEvent): void => {
+    if (this.viewMode !== 'orbit') return;
+    event.preventDefault();
+    this.orbitRadius = Math.max(10, Math.min(32, this.orbitRadius + event.deltaY * 0.02));
+    this.updateOrbitCamera();
+  };
+
+  // ---------------------------------------------------------------- 循环
+
   private frame = (): void => {
     if (!this.running) return;
     requestAnimationFrame(this.frame);
     const dt = Math.min(this.clock.getDelta(), 0.05);
     this.time += dt;
-
-    this.parallax.x += (this.pointer.x * 0.7 - this.parallax.x) * Math.min(1, dt * 3);
-    this.parallax.y += (this.pointer.y * 0.35 - this.parallax.y) * Math.min(1, dt * 3);
-    this.camera.position.x = this.parallax.x;
-    this.camera.position.y = 12.4 - this.parallax.y;
-    this.camera.lookAt(0, 0.5, 0);
 
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i];
@@ -474,7 +514,7 @@ export class SceneView {
     this.sheep.rotation.x = this.sheepMood === 'sad' ? 0.22 : 0;
 
     if (this.hintId >= 0) {
-      if (this.time > this.hintUntil) { this.hintId = -1; }
+      if (this.time > this.hintUntil) this.hintId = -1;
       else {
         const mesh = this.tileMeshes.get(this.hintId);
         if (mesh && mesh.visible && !this.tweens.some((t) => t.mesh === mesh)) {
@@ -489,9 +529,11 @@ export class SceneView {
   destroy(): void {
     this.running = false;
     window.removeEventListener('resize', this.resize);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('wheel', this.onWheel);
     this.renderer.dispose();
   }
 }

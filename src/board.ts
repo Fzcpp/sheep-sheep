@@ -1,4 +1,4 @@
-/** 关卡棋盘：生成保证有解的叠层布局、判断遮挡、提供道具用的重排。 */
+/** 关卡棋盘：密集叠层牌堆 + 两侧抽卡塔，保证有解。 */
 
 import { CELL, LevelConfig, TILE_TYPES } from './config';
 import { makeRng, pickRandom, Rng, shuffleArray } from './rng';
@@ -12,16 +12,17 @@ export interface Tile {
   x: number;
   z: number;
   removed: boolean;
+  zone: 'pile' | 'draw';
 }
 
 export interface Board {
   config: LevelConfig;
   tiles: Tile[];
-  /** 生成时的合法取砖顺序，仅用于调试/自动验证，不暴露给玩家界面。 */
+  /** 生成时的合法取砖顺序，仅用于调试/自动验证。 */
   solution: number[];
 }
 
-/** 相邻层的砖块只要水平投影相交就构成遮挡。 */
+/** 不同层的砖块只要水平投影相交就构成遮挡；同层互不遮挡。 */
 export function overlaps(a: Tile, b: Tile): boolean {
   if (a.layer === b.layer) return false;
   return Math.abs(a.x - b.x) < CELL * 0.92 && Math.abs(a.z - b.z) < CELL * 0.92;
@@ -41,7 +42,7 @@ export function remainingCount(board: Board): number {
   return n;
 }
 
-/** 在“任何时刻只能拿最上层”的约束下，抽出一条合法的取砖顺序。 */
+/** 在“只能拿最上层”的约束下抽出一条合法取砖顺序。 */
 function removalOrder(tiles: Tile[], rng: Rng): Tile[] {
   const alive = new Set(tiles);
   const order: Tile[] = [];
@@ -60,43 +61,49 @@ function buildSlots(config: LevelConfig, rng: Rng): Tile[] {
   const slots: Tile[] = [];
   const centerCol = (config.cols - 1) / 2;
   const centerRow = (config.rows - 1) / 2;
+  const target = config.tileCount - config.sideCount * 2;
+
+  // 中央牌堆：逐层内收并错开半格，俯视时下层只在缝隙里露出。
+  let central: Tile[] = [];
   for (let layer = 0; layer < config.layers; layer++) {
-    const inset = Math.floor(layer * 0.72);
+    const inset = Math.floor(layer * 0.6);
     const w = Math.max(2, config.cols - inset);
     const h = Math.max(2, config.rows - inset);
-    const shift = (layer % 2) * 0.46;
+    const shift = (layer % 2) * 0.5;
     for (let row = 0; row < h; row++) {
       for (let col = 0; col < w; col++) {
         const x = (col + (config.cols - w) / 2 + shift - centerCol) * CELL;
         const z = (row + (config.rows - h) / 2 + shift - centerRow) * CELL;
-        slots.push({ id: slots.length, type: 0, col, row, layer, x, z, removed: false });
+        central.push({ id: 0, type: 0, col, row, layer, x, z, removed: false, zone: 'pile' });
       }
     }
   }
+  if (central.length > target) {
+    const order = shuffleArray(central.map((_, i) => i), rng);
+    order.sort((a, b) => central[b].layer - central[a].layer);
+    const cut = new Set(order.slice(0, central.length - target));
+    central = central.filter((_, i) => !cut.has(i));
+  }
+  slots.push(...central);
 
-  if (slots.length > config.tileCount) {
-    // 从最上层开始随机裁剪，保留底层铺满的“塔基”观感。
-    const shuffled = shuffleArray(slots.map((_, i) => i), rng);
-    shuffled.sort((a, b) => slots[b].layer - slots[a].layer);
-    const cut = new Set(shuffled.slice(0, slots.length - config.tileCount));
-    return slots.filter((_, i) => !cut.has(i)).map((tile, i) => ({ ...tile, id: i }));
+  // 左右抽卡塔：同位置逐层叠高，俯视只看到最上面一张，3D 模式能看到整座塔。
+  const towerX = (config.cols / 2 + 1.35) * CELL;
+  for (const side of [-1, 1]) {
+    for (let k = 0; k < config.sideCount; k++) {
+      slots.push({
+        id: 0, type: 0, col: side < 0 ? -1 : config.cols, row: -1,
+        layer: config.layers + k, x: side * towerX, z: 0, removed: false, zone: 'draw',
+      });
+    }
   }
 
-  while (slots.length < config.tileCount) {
-    const layer = config.layers - 1;
-    slots.push({
-      id: slots.length, type: 0, col: slots.length % config.cols, row: Math.floor(slots.length / config.cols) % config.rows,
-      layer, x: (rng() - 0.5) * config.cols * CELL, z: (rng() - 0.5) * config.rows * CELL, removed: false,
-    });
-  }
-  return slots;
+  return slots.map((tile, i) => ({ ...tile, id: i }));
 }
 
 export function createBoard(config: LevelConfig): Board {
   const rng = makeRng(config.seed);
   const tiles = buildSlots(config, rng);
-  // 沿合法取砖顺序每三张一组 assigning 同一图案：照这个顺序一定能通关，
-  // 但玩家不知道顺序，选错就会把七格卡槽填满。
+  // 沿合法取砖顺序每三张一组分配同一图案：照这个顺序一定能通关。
   const order = removalOrder(tiles, rng);
   const types = shuffleArray(Array.from({ length: Math.min(config.typeCount, TILE_TYPES.length) }, (_, i) => i), rng);
   for (let i = 0; i < order.length; i += 3) {
@@ -106,7 +113,7 @@ export function createBoard(config: LevelConfig): Board {
   return { config, tiles, solution: order.map((tile) => tile.id) };
 }
 
-/** 洗牌道具：把剩余砖块的图案随机互换，数量保持不变。 */
+/** 洗牌道具：只置换剩余砖块的图案，数量保持不变。 */
 export function shuffleBoard(board: Board): void {
   const live = board.tiles.filter((t) => !t.removed);
   const types = shuffleArray(live.map((t) => t.type), makeRng((Date.now() ^ (live.length * 2654435761)) >>> 0));
