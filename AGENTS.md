@@ -38,6 +38,7 @@ npm run stage       # site/ = game.html + styles.css + game.js + GLB + manifest
 - 关卡数据在 `src/config.ts` 的 `LEVELS`（`tileCount` 必须是 3 的倍数，且 `tileCount - 2 * sideCount` 也必须是 3 的倍数）。
 - 动效：`SceneView.buildBoard` 负责开局错峰发牌（`dealing` 期间不要改写牌块位置/缩放）；悬停用 `hoverId` 缩放；被压牌点击用 `shakeTile`；三连时 `floatText`，胜利 `confetti`，失败卡槽抖动；切到 3D 时 `pitchAnim` 平滑压镜，闲置 4 秒后缓慢自转。
 - 飞牌流程：允许多张牌同时飞行（不要为飞行锁输入）。`tray` 逻辑立即入槽但视觉进入 `pendingArrivals`，卡槽只显示 `.slot.incoming` 空位；每张牌自己的 Web Animation 结束（或 600ms 保底超时）后才填充格子并 `checkTray`。消除动画期间点击仍可入队，`matchIds` 保存正在消除的牌以保持样式；`checkTray` 用 `inputLocked` 防止重复调度，并在消除结束后重新检查连锁。`playToken` 防止上一局回调影响新局；撤回/移出/重开需 `cancelPending` 取消对应飞行。
+- 卡槽渲染：7 个 `.slot` 只创建一次，`renderTray` 按 `dataset.state` / `dataset.tile` 增量更新，**不要** `innerHTML` 重建整排，否则 `.slot` 的 pop/incoming 动画会不断重播造成闪烁。
 - 存档键 `sheep-sheep-save-v1`：`unlocked`、`best`、`sound`、`tutorialSeen`、`wins`。
 - `window.__sheep` 暴露内部状态与 `start` / `pick` / `tool` / `viewMode` / `project(id)` / `finish` 供 smoke test 使用；`project` 返回牌块屏幕坐标，配合合成 pointer 事件可验证真实点击拾取。
 

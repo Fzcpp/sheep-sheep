@@ -304,7 +304,7 @@ function checkTray(): void {
     matchIds = new Set(matched.map((t) => t.id));
     audio.match();
     floatText('三连消除！');
-    renderTray([...matchIds], true);
+    renderTray();
     const tile = matched[0];
     scene.burst(tile.type, tile.x, tile.layer * 0.3 + 0.3, tile.z);
     window.setTimeout(() => {
@@ -412,23 +412,44 @@ function useTool(kind: ToolKind): void {
 
 // ------------------------------------------------------------------ 渲染小部件
 
-function renderTray(matchedIds: number[] = [], matched = false): void {
+/** 卡槽槽位只创建一次，后续增量更新，避免整排重建导致闪烁。 */
+function ensureTraySlots(): void {
   const trayEl = $('tray');
-  trayEl.innerHTML = '';
-  for (let i = 0; i < TRAY_SIZE; i++) {
+  while (trayEl.children.length < TRAY_SIZE) {
     const slot = document.createElement('div');
     slot.className = 'slot';
-    const tile = tray[i];
-    if (tile && pendingArrivals.has(tile.id)) {
-      slot.classList.add('incoming');
-    } else if (tile) {
-      slot.classList.add('filled');
-      if ((matched && matchedIds.includes(tile.id)) || matchIds.has(tile.id)) slot.classList.add('matched');
-      slot.style.backgroundColor = hexColor(TILE_TYPES[tile.type % TILE_TYPES.length].color);
-      slot.style.backgroundImage = `url(${iconDataUrl(tile.type, 96)})`;
-      slot.title = TILE_TYPES[tile.type % TILE_TYPES.length].name;
-    }
+    slot.dataset.state = 'empty';
     trayEl.appendChild(slot);
+  }
+}
+
+function renderTray(): void {
+  ensureTraySlots();
+  const trayEl = $('tray');
+  for (let i = 0; i < TRAY_SIZE; i++) {
+    const slot = trayEl.children[i] as HTMLElement;
+    const tile = tray[i];
+    const pending = Boolean(tile && pendingArrivals.has(tile.id));
+    const state = !tile ? 'empty' : pending ? 'incoming' : 'filled';
+    const key = tile ? `${tile.id}:${tile.type}` : '';
+    if (slot.dataset.state !== state || slot.dataset.tile !== key) {
+      slot.dataset.state = state;
+      slot.dataset.tile = key;
+      slot.classList.remove('landed');
+      slot.classList.toggle('filled', state === 'filled');
+      slot.classList.toggle('incoming', state === 'incoming');
+      if (state === 'filled' && tile) {
+        const type = TILE_TYPES[tile.type % TILE_TYPES.length];
+        slot.style.backgroundColor = hexColor(type.color);
+        slot.style.backgroundImage = `url(${iconDataUrl(tile.type, 96)})`;
+        slot.title = type.name;
+      } else {
+        slot.style.backgroundColor = '';
+        slot.style.backgroundImage = '';
+        slot.title = '';
+      }
+    }
+    slot.classList.toggle('matched', Boolean(tile && matchIds.has(tile.id)));
   }
   const count = $('tray-count');
   const shown = tray.length - pendingArrivals.size;
