@@ -36,7 +36,8 @@ npm run stage       # site/ = game.html + styles.css + game.js + GLB + manifest
 - `src/main.ts`：俯视点击 → 入卡槽 → 三张同图案消除 → 清空通关 / 卡槽满失败。消除期间 `inputLocked` 防止竞态。
 - 道具：提示优先找卡槽/暂存区已有两张的图案；撤回把卡槽最后一张放回；洗牌置换剩余图案；移出把卡槽前三张挪到 `parking`，点暂存牌可取回。通关需 `board` 剩余为 0 且 `tray`、`parking` 均为空。
 - 关卡数据在 `src/config.ts` 的 `LEVELS`（`tileCount` 必须是 3 的倍数，且 `tileCount - 2 * sideCount` 也必须是 3 的倍数）。
-- 动效：`SceneView.buildBoard` 负责开局错峰发牌（`dealing` 期间不要改写牌块位置/缩放）；悬停用 `hoverId` 缩放；被压牌点击用 `shakeTile`；`main.ts` 的 `flyTileToTray` 用 Web Animations 让图标飞进卡槽，三连时 `floatText`，胜利 `confetti`，失败卡槽抖动；切到 3D 时 `pitchAnim` 平滑压镜，闲置 4 秒后缓慢自转。
+- 动效：`SceneView.buildBoard` 负责开局错峰发牌（`dealing` 期间不要改写牌块位置/缩放）；悬停用 `hoverId` 缩放；被压牌点击用 `shakeTile`；三连时 `floatText`，胜利 `confetti`，失败卡槽抖动；切到 3D 时 `pitchAnim` 平滑压镜，闲置 4 秒后缓慢自转。
+- 飞牌流程：拾取时 `inputLocked = true`，`tray` 逻辑立即入槽但视觉进入 `pendingArrivals`，卡槽只显示 `.slot.incoming` 空位；`flyTileToTray` 的 Web Animation 结束（或 600ms 保底超时）后才填充格子、解锁输入并 `checkTray`。不要把消除/胜负判断放在落槽前，也不要在飞行期间渲染已填充的槽位；`playToken` 防止上一局回调影响新局。
 - 存档键 `sheep-sheep-save-v1`：`unlocked`、`best`、`sound`、`tutorialSeen`、`wins`。
 - `window.__sheep` 暴露内部状态与 `start` / `pick` / `tool` / `viewMode` / `project(id)` / `finish` 供 smoke test 使用；`project` 返回牌块屏幕坐标，配合合成 pointer 事件可验证真实点击拾取。
 
