@@ -449,5 +449,6 @@ if (window.parent !== window) window.parent.postMessage({ type: 'lowpoly:ready',
   pick: handlePick,
   tool: useTool,
   viewMode: setViewMode,
+  project: (id: number) => scene.screenPos(id),
   finish,
 };

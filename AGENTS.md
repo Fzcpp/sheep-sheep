@@ -9,7 +9,8 @@
 - 运行时 UI 和文案保持全中文；英文只用于 `LOWPOLY` 等少量装饰。
 - 只使用原创或程序生成资产；不引入外部 CDN、字体、贴图、音频或原作素材。
 - **默认视角是正俯视**（正交相机，屏幕上方对应 -Z），玩法操作只在俯视模式下生效；「3D 浏览」是可切换的辅助模式，拖动旋转、滚轮缩放，不用于点击牌块。
-- 16 种图案用 Canvas 2D 绘制（`src/icons.ts`）；小羊模型放在 `assets/models/src/sheep.forma`，用全局 `forma` 导出 GLB 并提交；只有改 `.forma` 后才跑 `npm run models`，CI 不依赖 forma。
+- 16 种图案用 Canvas 2D 绘制（`src/icons.ts`）：奶油色圆角牌面 + 彩色描边 + 图标；3D 牌座是圆角挤出几何 + 独立牌面贴片（`makeTileBaseGeometry` / `applyTileLook`）。
+- 小羊模型放在 `assets/models/src/sheep.forma`，用全局 `forma` 导出 GLB 并提交；只有改 `.forma` 后才跑 `npm run models`，CI 不依赖 forma。
 - 地形、牌堆、树木、粒子用 Three.js 基础几何生成（`src/scene.ts`）。
 - 部署在总站 `/lowpoly-game/games/sheep-sheep/`，所有运行时资源必须用相对路径。
 - 退出按钮通过 `postMessage({ type: 'lowpoly:exit', game: 'sheep-sheep' })` 通知总站，不直接操作 `window.top`。
@@ -36,7 +37,7 @@ npm run stage       # site/ = game.html + styles.css + game.js + GLB + manifest
 - 道具：提示优先找卡槽/暂存区已有两张的图案；撤回把卡槽最后一张放回；洗牌置换剩余图案；移出把卡槽前三张挪到 `parking`，点暂存牌可取回。通关需 `board` 剩余为 0 且 `tray`、`parking` 均为空。
 - 关卡数据在 `src/config.ts` 的 `LEVELS`（`tileCount` 必须是 3 的倍数，且 `tileCount - 2 * sideCount` 也必须是 3 的倍数）。
 - 存档键 `sheep-sheep-save-v1`：`unlocked`、`best`、`sound`、`tutorialSeen`、`wins`。
-- `window.__sheep` 暴露内部状态与 `start` / `pick` / `tool` / `viewMode` / `finish` 供 smoke test 使用。
+- `window.__sheep` 暴露内部状态与 `start` / `pick` / `tool` / `viewMode` / `project(id)` / `finish` 供 smoke test 使用；`project` 返回牌块屏幕坐标，配合合成 pointer 事件可验证真实点击拾取。
 
 ## 验证
 

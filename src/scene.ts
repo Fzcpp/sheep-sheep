@@ -17,10 +17,34 @@ type Tween = {
 };
 
 type Particle = { mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number; max: number };
-type MaterialSet = { normal: THREE.Material[]; dim: THREE.Material[] };
+type MaterialSet = {
+  baseNormal: THREE.MeshStandardMaterial;
+  baseDim: THREE.MeshStandardMaterial;
+  iconNormal: THREE.MeshStandardMaterial;
+  iconDim: THREE.MeshStandardMaterial;
+};
 export type ViewMode = 'top' | 'orbit';
 
 interface Hooks { onPick: (id: number) => void }
+
+/** 圆角矩形牌座：挤出 + 倒角，做出卡牌厚度。 */
+function makeTileBaseGeometry(): THREE.BufferGeometry {
+  const w = CELL * 0.99;
+  const r = 0.17;
+  const x = -w / 2;
+  const y = -w / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(x + r, y);
+  shape.lineTo(x + w - r, y); shape.quadraticCurveTo(x + w, y, x + w, y + r);
+  shape.lineTo(x + w, y + w - r); shape.quadraticCurveTo(x + w, y + w, x + w - r, y + w);
+  shape.lineTo(x + r, y + w); shape.quadraticCurveTo(x, y + w, x, y + w - r);
+  shape.lineTo(x, y + r); shape.quadraticCurveTo(x, y, x + r, y);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.2, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2, steps: 1, curveSegments: 5,
+  });
+  geo.rotateX(-Math.PI / 2);
+  return geo;
+}
 
 export class SceneView {
   readonly renderer: THREE.WebGLRenderer;
@@ -36,14 +60,19 @@ export class SceneView {
   private sets = new Map<number, MaterialSet>();
   private tweens: Tween[] = [];
   private particles: Particle[] = [];
-  private tileGeometry = new THREE.BoxGeometry(CELL * 0.98, 0.28, CELL * 0.98);
+  private tileGeometry = makeTileBaseGeometry();
+  private iconGeometry = new THREE.PlaneGeometry(CELL * 0.88, CELL * 0.88).rotateX(-Math.PI / 2);
   private grassMat!: THREE.MeshStandardMaterial;
   private darkMat!: THREE.MeshStandardMaterial;
   private soilMat!: THREE.MeshStandardMaterial;
   private pathMat!: THREE.MeshStandardMaterial;
   private treeMat!: THREE.MeshStandardMaterial;
+  private treeLightMat!: THREE.MeshStandardMaterial;
   private trunkMat!: THREE.MeshStandardMaterial;
   private rockMat!: THREE.MeshStandardMaterial;
+  private fenceMat!: THREE.MeshStandardMaterial;
+  private flowerMat!: THREE.MeshStandardMaterial;
+  private stemMat!: THREE.MeshStandardMaterial;
 
   private sheep = new THREE.Group();
   private sheepBaseY = 0.35;
@@ -133,8 +162,12 @@ export class SceneView {
       this.soilMat = new THREE.MeshStandardMaterial({ color: theme.soil, roughness: 1, flatShading: true });
       this.pathMat = new THREE.MeshStandardMaterial({ color: theme.path, roughness: 1, flatShading: true });
       this.treeMat = new THREE.MeshStandardMaterial({ color: theme.tree, roughness: 1, flatShading: true });
+      this.treeLightMat = new THREE.MeshStandardMaterial({ color: theme.grass, roughness: 1, flatShading: true });
       this.trunkMat = new THREE.MeshStandardMaterial({ color: theme.treeTrunk, roughness: 1, flatShading: true });
       this.rockMat = new THREE.MeshStandardMaterial({ color: theme.rock, roughness: 0.95, flatShading: true });
+      this.fenceMat = new THREE.MeshStandardMaterial({ color: 0xf7efdc, roughness: 0.8, flatShading: true });
+      this.flowerMat = new THREE.MeshStandardMaterial({ color: 0xffd2e6, roughness: 0.7, flatShading: true });
+      this.stemMat = new THREE.MeshStandardMaterial({ color: theme.grassDark, roughness: 1, flatShading: true });
       this.buildIsland();
     }
     this.grassMat.color.setHex(theme.grass);
@@ -142,8 +175,10 @@ export class SceneView {
     this.soilMat.color.setHex(theme.soil);
     this.pathMat.color.setHex(theme.path);
     this.treeMat.color.setHex(theme.tree);
+    this.treeLightMat.color.copy(new THREE.Color(theme.tree).lerp(new THREE.Color(theme.grass), 0.45));
     this.trunkMat.color.setHex(theme.treeTrunk);
     this.rockMat.color.setHex(theme.rock);
+    this.stemMat.color.setHex(theme.grassDark);
     this.buildDecor();
   }
 
@@ -169,15 +204,23 @@ export class SceneView {
 
   private buildDecor(): void {
     this.decorGroup.clear();
+    const add = (mesh: THREE.Mesh, x: number, y: number, z: number, shadow = true) => {
+      mesh.position.set(x, y, z);
+      mesh.castShadow = shadow;
+      this.decorGroup.add(mesh);
+    };
     const tree = (x: number, z: number, s: number) => {
       const g = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * s, 0.16 * s, 0.7 * s, 6), this.trunkMat);
-      trunk.position.y = 0.35 * s;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.13 * s, 0.18 * s, 0.75 * s, 6), this.trunkMat);
+      trunk.position.y = 0.37 * s;
       trunk.castShadow = true;
       g.add(trunk);
       for (let i = 0; i < 3; i++) {
-        const crown = new THREE.Mesh(new THREE.ConeGeometry((0.62 - i * 0.13) * s, 0.75 * s, 7), this.treeMat);
-        crown.position.y = (0.78 + i * 0.36) * s;
+        const crown = new THREE.Mesh(
+          new THREE.ConeGeometry((0.66 - i * 0.14) * s, 0.8 * s, 7),
+          i % 2 ? this.treeLightMat : this.treeMat,
+        );
+        crown.position.y = (0.85 + i * 0.38) * s;
         crown.castShadow = true;
         g.add(crown);
       }
@@ -186,10 +229,18 @@ export class SceneView {
     };
     const rock = (x: number, z: number, s: number) => {
       const m = new THREE.Mesh(new THREE.IcosahedronGeometry(s, 0), this.rockMat);
-      m.position.set(x, s * 0.5, z);
       m.rotation.set(x, z, 0);
-      m.castShadow = true;
-      this.decorGroup.add(m);
+      add(m, x, s * 0.45, z);
+    };
+    const flower = (x: number, z: number) => {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.22, 4), this.stemMat);
+      add(stem, x, 0.13, z, false);
+      const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.075, 0), this.flowerMat);
+      add(head, x, 0.27, z, false);
+    };
+    const tuft = (x: number, z: number) => {
+      const m = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.26, 4), this.grassMat);
+      add(m, x, 0.15, z, false);
     };
     const spots: Array<[number, number]> = [
       [-6.5, -2.4], [-6.3, 2.1], [-4.5, 5.7], [-0.9, 6.8], [3.2, 6.3], [6.4, 3.3],
@@ -198,7 +249,26 @@ export class SceneView {
     spots.forEach(([x, z], i) => {
       if (i % 3 === 1) rock(x, z, 0.26 + (i % 3) * 0.07);
       else tree(x, z, 0.8 + (i % 4) * 0.13);
+      flower(x + 0.55, z + 0.3);
+      flower(x - 0.35, z - 0.45);
+      tuft(x + 0.3, z - 0.55);
+      tuft(x - 0.6, z + 0.2);
     });
+
+    // 羊圈矮栅栏：两根横杆 + 立柱，围出中央牌区。
+    const radius = 6.35;
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const x = Math.cos(a) * radius;
+      const z = Math.sin(a) * radius;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 0.1), this.fenceMat);
+      add(post, x, 0.24, z);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 2.45), this.fenceMat);
+      rail.position.set(Math.cos(a + Math.PI / 16) * radius, 0.3, Math.sin(a + Math.PI / 16) * radius);
+      rail.rotation.y = -(a + Math.PI / 16);
+      rail.castShadow = true;
+      this.decorGroup.add(rail);
+    }
   }
 
   // ---------------------------------------------------------------- 小羊
@@ -276,26 +346,37 @@ export class SceneView {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     const color = new THREE.Color(TILE_TYPES[type % TILE_TYPES.length].color);
-    const top = new THREE.MeshStandardMaterial({ map: tex, color: 0xffffff, roughness: 0.58, metalness: 0.02 });
-    const side = new THREE.MeshStandardMaterial({ color, roughness: 0.8, flatShading: true });
-    const dimTop = new THREE.MeshStandardMaterial({ map: tex, color: 0x969696, roughness: 0.9 });
-    const dimSide = new THREE.MeshStandardMaterial({ color: color.clone().multiplyScalar(0.72), roughness: 0.9, flatShading: true });
-    const set = {
-      normal: [side, side, top, side, side, side],
-      dim: [dimSide, dimSide, dimTop, dimSide, dimSide, dimSide],
+    const base = color.clone().lerp(new THREE.Color(0xfff4e0), 0.28);
+    const set: MaterialSet = {
+      baseNormal: new THREE.MeshStandardMaterial({ color: base, roughness: 0.42, metalness: 0.04 }),
+      baseDim: new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(0.66), roughness: 0.85 }),
+      iconNormal: new THREE.MeshStandardMaterial({ map: tex, color: 0xffffff, transparent: true, roughness: 0.35, metalness: 0.02 }),
+      iconDim: new THREE.MeshStandardMaterial({ map: tex, color: 0x8c8c8c, transparent: true, roughness: 0.9 }),
     };
     this.sets.set(type, set);
     return set;
   }
 
   private makeTileMesh(tile: Tile): THREE.Mesh {
-    const mesh = new THREE.Mesh(this.tileGeometry, this.setFor(tile.type).normal);
-    const baseY = tile.layer * LAYER_HEIGHT + 0.14;
+    const set = this.setFor(tile.type);
+    const mesh = new THREE.Mesh(this.tileGeometry, set.baseNormal);
+    const baseY = tile.layer * LAYER_HEIGHT + 0.07;
     mesh.position.set(tile.x, baseY, tile.z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.userData = { tileId: tile.id, baseY, blocked: false, type: tile.type };
+    const icon = new THREE.Mesh(this.iconGeometry, set.iconNormal);
+    icon.position.y = 0.255;
+    icon.userData.iconFace = true;
+    mesh.add(icon);
     return mesh;
+  }
+
+  private applyTileLook(mesh: THREE.Mesh, type: number, blocked: boolean): void {
+    const set = this.setFor(type);
+    mesh.material = blocked ? set.baseDim : set.baseNormal;
+    const icon = mesh.children[0];
+    if (icon instanceof THREE.Mesh) icon.material = blocked ? set.iconDim : set.iconNormal;
   }
 
   buildBoard(board: Board): void {
@@ -318,7 +399,7 @@ export class SceneView {
       if (tile.removed) { mesh.visible = false; continue; }
       const blocked = isBlocked(tile, board);
       mesh.userData.blocked = blocked;
-      mesh.material = this.setFor(tile.type)[blocked ? 'dim' : 'normal'];
+      this.applyTileLook(mesh, tile.type, blocked);
       mesh.position.y = mesh.userData.baseY - (blocked ? 0.03 : 0);
     }
   }
@@ -327,7 +408,7 @@ export class SceneView {
     const mesh = this.tileMeshes.get(id);
     if (!mesh) return;
     mesh.userData.type = type;
-    mesh.material = this.setFor(type)[mesh.userData.blocked ? 'dim' : 'normal'];
+    this.applyTileLook(mesh, type, Boolean(mesh.userData.blocked));
   }
 
   pickTile(id: number): void {
@@ -348,6 +429,18 @@ export class SceneView {
   showHint(id: number): void {
     this.hintId = id;
     this.hintUntil = this.time + 2.4;
+  }
+
+  /** 调试用：把牌块世界坐标换算成屏幕 CSS 像素，便于自动化点击。 */
+  screenPos(id: number): { x: number; y: number } | null {
+    const mesh = this.tileMeshes.get(id);
+    if (!mesh) return null;
+    const v = new THREE.Vector3();
+    mesh.getWorldPosition(v);
+    v.y += 0.26;
+    v.project(this.camera);
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((-v.y + 1) / 2) * rect.height };
   }
 
   burst(type: number, x: number, y: number, z: number): void {
@@ -437,7 +530,7 @@ export class SceneView {
     this.raycaster.setFromCamera(ndc, this.topCamera);
     const candidates: THREE.Object3D[] = [];
     this.tileGroup.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.visible && !obj.userData.blocked) candidates.push(obj);
+      if (obj instanceof THREE.Mesh && obj.visible && obj.userData.tileId !== undefined && !obj.userData.blocked) candidates.push(obj);
     });
     const hit = this.raycaster.intersectObjects(candidates, false)[0];
     if (hit) this.hooks.onPick(hit.object.userData.tileId as number);
