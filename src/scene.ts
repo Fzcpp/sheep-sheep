@@ -91,6 +91,11 @@ export class SceneView {
   private lastPointer = { x: 0, y: 0 };
   private hintId = -1;
   private hintUntil = 0;
+  private hoverId = -1;
+  private dealAnims: Array<{ mesh: THREE.Mesh; delay: number; t: number; fromY: number; toY: number }> = [];
+  private shakes: Array<{ mesh: THREE.Mesh; t: number }> = [];
+  private pitchAnim = 1;
+  private lastOrbitInput = 0;
   private raycaster = new THREE.Raycaster();
   private running = true;
 
@@ -148,6 +153,15 @@ export class SceneView {
     this.viewMode = mode;
     this.dragging = false;
     this.hintId = -1;
+    this.hoverId = -1;
+    this.canvas.style.cursor = 'default';
+    if (mode === 'orbit') {
+      // 从接近俯视的角度平滑压下来，避免生硬跳变。
+      this.orbitPitch = 1.42;
+      this.pitchAnim = 0;
+      this.lastOrbitInput = this.time;
+      this.updateOrbitCamera();
+    }
   }
 
   // ---------------------------------------------------------------- 主题 / 地形
@@ -383,13 +397,30 @@ export class SceneView {
     this.tileGroup.clear();
     this.tileMeshes.clear();
     this.tweens.length = 0;
+    this.dealAnims.length = 0;
+    this.shakes.length = 0;
     this.hintId = -1;
-    for (const tile of board.tiles) {
+    this.hoverId = -1;
+    board.tiles.forEach((tile, index) => {
       const mesh = this.makeTileMesh(tile);
       this.tileMeshes.set(tile.id, mesh);
       this.tileGroup.add(mesh);
-    }
+      // 开局发牌：按层从低到高、错峰落下并回弹。
+      const fromY = mesh.userData.baseY + 2.4;
+      mesh.position.y = fromY;
+      mesh.scale.setScalar(0.001);
+      mesh.userData.dealing = true;
+      this.dealAnims.push({
+        mesh, delay: tile.layer * 0.06 + index * 0.008, t: 0, fromY, toY: mesh.userData.baseY,
+      });
+    });
     this.updateBlocked(board);
+  }
+
+  shakeTile(id: number): void {
+    const mesh = this.tileMeshes.get(id);
+    if (!mesh || mesh.userData.dealing) return;
+    this.shakes.push({ mesh, t: 0 });
   }
 
   updateBlocked(board: Board): void {
@@ -400,7 +431,7 @@ export class SceneView {
       const blocked = isBlocked(tile, board);
       mesh.userData.blocked = blocked;
       this.applyTileLook(mesh, tile.type, blocked);
-      mesh.position.y = mesh.userData.baseY - (blocked ? 0.03 : 0);
+      if (!mesh.userData.dealing) mesh.position.y = mesh.userData.baseY - (blocked ? 0.03 : 0);
     }
   }
 
@@ -515,13 +546,7 @@ export class SceneView {
     this.orbitCamera.updateProjectionMatrix();
   };
 
-  private onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0) return;
-    if (this.viewMode === 'orbit') {
-      this.dragging = true;
-      this.lastPointer = { x: event.clientX, y: event.clientY };
-      return;
-    }
+  private raycastTile(event: PointerEvent): number {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
@@ -533,26 +558,51 @@ export class SceneView {
       if (obj instanceof THREE.Mesh && obj.visible && obj.userData.tileId !== undefined && !obj.userData.blocked) candidates.push(obj);
     });
     const hit = this.raycaster.intersectObjects(candidates, false)[0];
-    if (hit) this.hooks.onPick(hit.object.userData.tileId as number);
+    return hit ? (hit.object.userData.tileId as number) : -1;
+  }
+
+  private onPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return;
+    if (this.viewMode === 'orbit') {
+      this.dragging = true;
+      this.lastPointer = { x: event.clientX, y: event.clientY };
+      this.lastOrbitInput = this.time;
+      return;
+    }
+    const id = this.raycastTile(event);
+    if (id >= 0) this.hooks.onPick(id);
   };
 
   private onPointerMove = (event: PointerEvent): void => {
-    if (!this.dragging || this.viewMode !== 'orbit') return;
-    const dx = event.clientX - this.lastPointer.x;
-    const dy = event.clientY - this.lastPointer.y;
-    this.lastPointer = { x: event.clientX, y: event.clientY };
-    this.orbitYaw -= dx * 0.006;
-    this.orbitPitch = Math.max(0.22, Math.min(1.46, this.orbitPitch + dy * 0.005));
-    this.updateOrbitCamera();
+    if (this.viewMode === 'orbit') {
+      if (!this.dragging) return;
+      const dx = event.clientX - this.lastPointer.x;
+      const dy = event.clientY - this.lastPointer.y;
+      this.lastPointer = { x: event.clientX, y: event.clientY };
+      this.orbitYaw -= dx * 0.006;
+      this.orbitPitch = Math.max(0.22, Math.min(1.46, this.orbitPitch + dy * 0.005));
+      this.lastOrbitInput = this.time;
+      this.updateOrbitCamera();
+      return;
+    }
+    // 俯视模式：悬停可拿的牌会微微放大并显示手型。
+    const id = this.raycastTile(event);
+    this.hoverId = id;
+    this.canvas.style.cursor = id >= 0 ? 'pointer' : 'default';
   };
 
   private onPointerUp = (): void => { this.dragging = false; };
-  private onPointerLeave = (): void => { this.dragging = false; };
+  private onPointerLeave = (): void => {
+    this.dragging = false;
+    this.hoverId = -1;
+    this.canvas.style.cursor = 'default';
+  };
 
   private onWheel = (event: WheelEvent): void => {
     if (this.viewMode !== 'orbit') return;
     event.preventDefault();
     this.orbitRadius = Math.max(10, Math.min(32, this.orbitRadius + event.deltaY * 0.02));
+    this.lastOrbitInput = this.time;
     this.updateOrbitCamera();
   };
 
@@ -563,6 +613,48 @@ export class SceneView {
     requestAnimationFrame(this.frame);
     const dt = Math.min(this.clock.getDelta(), 0.05);
     this.time += dt;
+
+    // 开局发牌：错峰落下 + 轻微回弹。
+    for (let i = this.dealAnims.length - 1; i >= 0; i--) {
+      const a = this.dealAnims[i];
+      a.t += dt;
+      if (a.t < a.delay) continue;
+      const p = Math.min(1, (a.t - a.delay) / 0.42);
+      const ease = 1 - Math.pow(1 - p, 3);
+      a.mesh.position.y = a.fromY + (a.toY - a.fromY) * ease;
+      const s = p < 0.7 ? (p / 0.7) * 1.08 : 1.08 - ((p - 0.7) / 0.3) * 0.08;
+      a.mesh.scale.setScalar(Math.max(0.001, s));
+      if (p >= 1) {
+        a.mesh.scale.setScalar(1);
+        a.mesh.position.y = a.toY;
+        a.mesh.userData.dealing = false;
+        this.dealAnims.splice(i, 1);
+      }
+    }
+
+    // 被压牌点击后的抖动反馈。
+    for (let i = this.shakes.length - 1; i >= 0; i--) {
+      const s = this.shakes[i];
+      s.t += dt;
+      const p = Math.min(1, s.t / 0.32);
+      const off = Math.sin(s.t * 55) * 0.055 * (1 - p);
+      s.mesh.position.x += off - (s.mesh.userData.shakeOff || 0);
+      s.mesh.userData.shakeOff = off;
+      if (p >= 1) {
+        s.mesh.position.x -= s.mesh.userData.shakeOff || 0;
+        s.mesh.userData.shakeOff = 0;
+        this.shakes.splice(i, 1);
+      }
+    }
+
+    // 悬停高亮缩放（与发牌/拾取/提示动画互斥）。
+    this.tileMeshes.forEach((mesh, id) => {
+      if (!mesh.visible || mesh.userData.dealing || id === this.hintId) return;
+      if (this.tweens.some((t) => t.mesh === mesh)) return;
+      const target = id === this.hoverId ? 1.08 : 1;
+      const next = mesh.scale.x + (target - mesh.scale.x) * Math.min(1, dt * 12);
+      mesh.scale.setScalar(next);
+    });
 
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i];
@@ -613,6 +705,18 @@ export class SceneView {
         if (mesh && mesh.visible && !this.tweens.some((t) => t.mesh === mesh)) {
           mesh.scale.setScalar(1 + Math.sin(this.time * 11) * 0.07);
         }
+      }
+    }
+
+    if (this.viewMode === 'orbit') {
+      if (this.pitchAnim < 1) {
+        this.pitchAnim = Math.min(1, this.pitchAnim + dt / 0.7);
+        const e = 1 - Math.pow(1 - this.pitchAnim, 3);
+        this.orbitPitch = 1.42 + (0.88 - 1.42) * e;
+        this.updateOrbitCamera();
+      } else if (!this.dragging && this.time - this.lastOrbitInput > 4) {
+        this.orbitYaw += dt * 0.12;
+        this.updateOrbitCamera();
       }
     }
 

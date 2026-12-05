@@ -158,6 +158,7 @@ function handlePick(id: number): void {
   if (!tile || tile.removed) return;
   if (isBlocked(tile, board)) {
     audio.blocked();
+    scene.shakeTile(id);
     toast('这张被压住了，先拿走上面的');
     return;
   }
@@ -172,7 +173,64 @@ function handlePick(id: number): void {
   scene.react('pick');
   updateHud();
   renderTray();
+  flyTileToTray(tile);
   checkTray();
+}
+
+/** 点牌后，一张图标从牌堆位置沿弧线飞进对应卡槽。 */
+function flyTileToTray(tile: Tile): void {
+  const start = scene.screenPos(tile.id);
+  const slotIndex = tray.indexOf(tile);
+  if (!start || slotIndex < 0) return;
+  const slot = $('tray').children[slotIndex] as HTMLElement | undefined;
+  if (!slot) return;
+  const rect = slot.getBoundingClientRect();
+  const ghost = document.createElement('img');
+  ghost.src = iconDataUrl(tile.type, 96);
+  ghost.className = 'fly-tile';
+  ghost.style.left = `${start.x - 30}px`;
+  ghost.style.top = `${start.y - 30}px`;
+  document.body.appendChild(ghost);
+  const dx = rect.left + rect.width / 2 - start.x;
+  const dy = rect.top + rect.height / 2 - start.y;
+  const anim = ghost.animate([
+    { transform: 'translate(0px, 0px) scale(1) rotate(0deg)', opacity: 1 },
+    { transform: `translate(${dx * 0.5}px, ${dy * 0.4 - 70}px) scale(1.06) rotate(9deg)`, opacity: 1, offset: 0.55 },
+    { transform: `translate(${dx}px, ${dy}px) scale(0.66) rotate(0deg)`, opacity: 0.95 },
+  ], { duration: 400, easing: 'cubic-bezier(.32,.72,.28,1)', fill: 'forwards' });
+  anim.onfinish = () => {
+    ghost.remove();
+    slot.classList.add('landed');
+    window.setTimeout(() => slot.classList.remove('landed'), 240);
+  };
+}
+
+function floatText(text: string): void {
+  const panel = document.querySelector('.tray-panel') as HTMLElement | null;
+  if (!panel) return;
+  const rect = panel.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'float-text';
+  el.textContent = text;
+  el.style.left = `${rect.left + rect.width / 2}px`;
+  el.style.top = `${rect.top - 12}px`;
+  document.body.appendChild(el);
+  window.setTimeout(() => el.remove(), 900);
+}
+
+function confetti(): void {
+  const host = $('result');
+  const colors = ['#a6e15c', '#ffd166', '#ff8fa3', '#7cc7ff', '#e6b3ff'];
+  for (let i = 0; i < 28; i++) {
+    const piece = document.createElement('i');
+    piece.className = 'confetti';
+    piece.style.left = `${8 + Math.random() * 84}%`;
+    piece.style.background = colors[i % colors.length];
+    piece.style.animationDelay = `${Math.random() * 0.5}s`;
+    piece.style.transform = `rotate(${Math.random() * 360}deg)`;
+    host.appendChild(piece);
+    window.setTimeout(() => piece.remove(), 3200);
+  }
 }
 
 function checkTray(): void {
@@ -188,6 +246,7 @@ function checkTray(): void {
     const matched = triple.slice(0, 3);
     inputLocked = true;
     audio.match();
+    floatText('三连消除！');
     renderTray(matched.map((t) => t.id), true);
     const tile = matched[0];
     scene.burst(tile.type, tile.x, tile.layer * 0.3 + 0.3, tile.z);
@@ -217,9 +276,15 @@ function finish(win: boolean): void {
     writeSave(save);
     audio.win();
     scene.celebrate(0, true);
+    confetti();
   } else {
     audio.lose();
     scene.celebrate(0, false);
+    const panel = document.querySelector('.tray-panel') as HTMLElement | null;
+    if (panel) {
+      panel.classList.add('shake');
+      window.setTimeout(() => panel.classList.remove('shake'), 500);
+    }
   }
 
   const card = $('result').querySelector('.result-card') as HTMLElement;
