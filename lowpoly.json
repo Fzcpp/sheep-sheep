@@ -12,5 +12,6 @@
   "order": 30,
   "players": "1 人",
   "genre": "立体三消",
-  "repo": "https://github.com/Fzcpp/sheep-sheep"
+  "repo": "https://github.com/Fzcpp/sheep-sheep",
+  "switch": true
 }
