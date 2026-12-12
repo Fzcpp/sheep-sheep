@@ -31,7 +31,7 @@ npm run stage        # game.html + styles.css + game.js + GLB -> site/
 ## 素材来源
 
 - 16 种图案：Canvas 2D 代码绘制（`src/icons.ts`），无外部贴图或字体。
-- 小羊模型：`assets/models/src/sheep.forma` 用全局 `forma` 导出 GLB 后提交；加载失败时回退到代码生成的方块小羊。
+- 小羊模型：`assets/models/src/sheep.forma` 用全局 `sculta` 导出 GLB 后提交；加载失败时回退到代码生成的方块小羊。
 - 牌堆、小岛、树木、粒子：Three.js 基础几何程序生成（`src/scene.ts`）。
 - 音效：WebAudio 振荡器实时合成（`src/audio.ts`），首次用户手势后才初始化。
 

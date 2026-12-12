@@ -10,7 +10,7 @@
 - 只使用原创或程序生成资产；不引入外部 CDN、字体、贴图、音频或原作素材。
 - **默认视角是正俯视**（正交相机，屏幕上方对应 -Z），玩法操作只在俯视模式下生效；「3D 浏览」是可切换的辅助模式，拖动旋转、滚轮缩放，不用于点击牌块。
 - 16 种图案用 Canvas 2D 绘制（`src/icons.ts`）：奶油色圆角牌面 + 彩色描边 + 图标；3D 牌座是圆角挤出几何 + 独立牌面贴片（`makeTileBaseGeometry` / `applyTileLook`）。
-- 小羊模型放在 `assets/models/src/sheep.forma`，用全局 `forma` 导出 GLB 并提交；只有改 `.forma` 后才跑 `npm run models`，CI 不依赖 forma。
+- 小羊模型放在 `assets/models/src/sheep.forma`，用全局 `sculta` 导出 GLB 并提交；只有改 `.forma` 后才跑 `npm run models`，CI 不依赖 sculta。
 - 地形、牌堆、树木、粒子用 Three.js 基础几何生成（`src/scene.ts`）。
 - 部署在总站 `/lowpoly-game/games/sheep-sheep/`，所有运行时资源必须用相对路径。
 - 退出按钮通过 `postMessage({ type: 'lowpoly:exit', game: 'sheep-sheep' })` 通知总站，不直接操作 `window.top`。
