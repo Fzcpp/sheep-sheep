@@ -399,3 +399,12 @@ h1, h2, p { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ================= 微信小游戏竖屏（390×844） =================
+   卡槽面板按内容收缩时会被量小导致 7 格溢出：显式给面板宽度并居中槽位 */
+@media (max-width: 480px) {
+  .tray-panel { width: calc(100vw - 24px); max-width: 366px; }
+  .tray { width: 100%; justify-content: center; }
+  .slot { flex: none; width: 42px; height: 42px; }
+  .parking-row { flex-wrap: wrap; }
+}
