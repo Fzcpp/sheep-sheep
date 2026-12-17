@@ -156,7 +156,7 @@ h1, h2, p { margin-top: 0; }
 .icon-btn.view-btn.orbit { color: #fff2b0; border-color: #fff2b0; }
 
 .progress-wrap {
-  position: fixed; z-index: 10; top: 70px; left: 50%; transform: translateX(-50%);
+  position: fixed; z-index: 9; top: 70px; left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; width: min(360px, 70vw);
   padding: 5px 10px; border-radius: 20px;
   background: rgba(9, 22, 19, .7); border: 1px solid var(--line);
